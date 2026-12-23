@@ -1,0 +1,6 @@
+{
+  "name": "NutriMind",
+  "description": "Smart bilingual nutrition, meal planning, AI food recognition, and barcode scanning platform.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
