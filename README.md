@@ -8,6 +8,8 @@
 
 NutriMind is an Arabic-first (RTL) and English (LTR) nutrition, fitness, meal planning, barcode scanning, and wellness platform built with React, Vite, Express, TypeScript, and PostgreSQL.
 
+NutriMind منصة ذكية مدعومة بالذكاء الاصطناعي، تقدم تغذية مخصصة، وتخطيطاً ذكياً للوجبات، وحساباً للسعرات، وتحليلاً للأطعمة لمساعدتك على تحقيق أهدافك الصحية والرياضية.
+
 ## Key Features
 
 - **75-Recipe Food Library**: 5 structured categories (Breakfast, Lunch, Dinner, Snacks, Juices & Smoothies) with per-serving macro scaling.
@@ -82,13 +84,3 @@ NutriMind is an Arabic-first (RTL) and English (LTR) nutrition, fitness, meal pl
 - **Public Fallback Endpoints**: `GET /email-logo.png` and `GET /api/public/email-logo.png` serve the PNG with immutable cache headers and cross-origin access.
 - **Gmail SMTP Configuration**: Configure `SMTP_USER` and `SMTP_PASS` (16-character Google App Password). `SMTP_HOST` defaults to `smtp.gmail.com` and `SMTP_PORT` defaults to `465` (SSL).
 
-## Deployment
-
-See **[DEPLOYMENT.md](./DEPLOYMENT.md)** for the complete step-by-step production deployment guide covering GitHub, Docker hosting (Railway, Render, Fly.io, Google Cloud Run), PostgreSQL setup, Gmail SMTP App Password configuration, VAPID push keys, and post-deploy checks.
-
-## Security Notes
-
-- Zero secrets or API keys are hardcoded or committed to the repository.
-- `.gitignore` excludes `.env*` (except `.env.example`), private keys (`*.pem`, `*.key`), service account JSON files, and local inspection artifacts.
-- All privileged operations and AI API calls execute server-side behind auth and RBAC middleware.
-- Startup environment validation checks production readiness and never prints secret values.
