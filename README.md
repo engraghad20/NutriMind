@@ -1,5 +1,9 @@
 # NutriMind
 
+<img width="1280" height="1600" alt="WhatsApp Image 2026-12-18 at 5 58 17 PM (2)" src="https://github.com/user-attachments/assets/b53bedd2-25a2-46c1-93d5-8fe90cc964b2" />
+<img width="1280" height="1600" alt="WhatsApp Image 2026-12-18 at 5 58 17 PM (1)" src="https://github.com/user-attachments/assets/4e6e8085-10f2-4db5-b5e8-4f0afc523e5a" />
+
+
 **A Smarter Way to Nutrition.**
 
 NutriMind is an Arabic-first (RTL) and English (LTR) nutrition, fitness, meal planning, barcode scanning, and wellness platform built with React, Vite, Express, TypeScript, and PostgreSQL.
