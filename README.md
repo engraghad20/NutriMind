@@ -10,6 +10,9 @@ NutriMind is an Arabic-first (RTL) and English (LTR) nutrition, fitness, meal pl
 
 NutriMind منصة ذكية مدعومة بالذكاء الاصطناعي، تقدم تغذية مخصصة، وتخطيطاً ذكياً للوجبات، وحساباً للسعرات، وتحليلاً للأطعمة لمساعدتك على تحقيق أهدافك الصحية والرياضية.
 
+رابط التجربة : 
+https://nutri-mind-app-xi.vercel.app/
+
 ## Key Features
 
 - **75-Recipe Food Library**: 5 structured categories (Breakfast, Lunch, Dinner, Snacks, Juices & Smoothies) with per-serving macro scaling.
