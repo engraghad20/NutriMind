@@ -1,0 +1,19 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /admin
+Disallow: /onboarding
+Disallow: /dashboard
+Disallow: /meals
+Disallow: /planner
+Disallow: /diary
+Disallow: /profile
+Disallow: /notifications
+Disallow: /progress
+Disallow: /body-insights
+Disallow: /assistant
+Disallow: /activity
+Disallow: /habits
+Disallow: /scan
+
+Sitemap: https://nutri-mind-dun.vercel.app/sitemap.xml

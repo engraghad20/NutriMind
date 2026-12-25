@@ -152,7 +152,7 @@ export function createAuthRouter() {
       const existing = await db
         .select({ id: users.id })
         .from(users)
-        .where(eq(users.email, cleanEmail))
+        .where(sql`lower(btrim(${users.email})) = ${cleanEmail}`)
         .limit(1);
 
       if (existing.length > 0) {
@@ -249,7 +249,7 @@ export function createAuthRouter() {
           userId: createdUser.id,
           type: 'system',
           dedupeKey: `welcome:user:${createdUser.id}`,
-          titleAr: 'يا هلا والله! نوّرت NutriMind',
+          titleAr: 'يا هلا والله! نوّرت NutriMind 💚',
           titleEn: firstName ? `Welcome to NutriMind, ${firstName}!` : 'Welcome to NutriMind!',
           bodyAr: firstName
             ? `يا هلا والله ${firstName}! تم إنشاء حسابك بنجاح، سعيدين بانضمامك معنا وبداية رحلتك الصحية.`
@@ -385,7 +385,7 @@ export function createAuthRouter() {
       const rows = await db
         .select()
         .from(users)
-        .where(eq(users.email, cleanEmail))
+        .where(sql`lower(btrim(${users.email})) = ${cleanEmail}`)
         .limit(1);
 
       const user = rows[0];
@@ -434,11 +434,11 @@ export function createAuthRouter() {
             userId: updatedUser.id,
             type: 'system',
             dedupeKey: `login_welcome:${updatedUser.id}:${todayBucket}`,
-            titleAr: 'نورتنا من جديد، يا هلا بك!',
+            titleAr: 'نورتينا من جديد، يا هلا بك! 💚',
             titleEn: firstName ? `Welcome back, ${firstName}!` : 'Welcome back!',
             bodyAr: firstName
-              ? `نورتنا من جديد يا هلا بك ${firstName}! تم تسجيل دخولك بنجاح، يلا نكمل يومك الصحي.`
-              : 'نورتنا من جديد، يا هلا بك! تم تسجيل دخولك بنجاح، يلا نكمل يومك الصحي.',
+              ? `نورتينا من جديد يا هلا بك ${firstName}! تم تسجيل دخولك بنجاح، يلا نكمل يومك الصحي.`
+              : 'نورتينا من جديد، يا هلا بك! تم تسجيل دخولك بنجاح، يلا نكمل يومك الصحي.',
             bodyEn: firstName
               ? `So good to see you again, ${firstName}! Ready to continue your healthy day?`
               : 'So good to see you again! Ready to continue your healthy day?',
@@ -513,11 +513,11 @@ export function createAuthRouter() {
                 userId: u.id,
                 type: 'system',
                 dedupeKey: `login_welcome:${u.id}:${new Date().toISOString().slice(0, 10)}`,
-                titleAr: 'نورتنا من جديد، يا هلا بك!',
+                titleAr: 'نورتينا من جديد، يا هلا بك! 💚',
                 titleEn: firstName ? `Welcome back, ${firstName}!` : 'Welcome back!',
                 bodyAr: firstName
-                  ? `نورتنا من جديد يا هلا بك ${firstName}! تم تسجيل دخولك بنجاح، يلا نكمل يومك الصحي.`
-                  : 'نورتنا من جديد، يا هلا بك! تم تسجيل دخولك بنجاح، يلا نكمل يومك الصحي.',
+                  ? `نورتينا من جديد يا هلا بك ${firstName}! تم تسجيل دخولك بنجاح، يلا نكمل يومك الصحي.`
+                  : 'نورتينا من جديد، يا هلا بك! تم تسجيل دخولك بنجاح، يلا نكمل يومك الصحي.',
                 bodyEn: firstName
                   ? `So good to see you again, ${firstName}! Ready to continue your healthy day?`
                   : 'So good to see you again! Ready to continue your healthy day?',
@@ -801,7 +801,7 @@ export function createAuthRouter() {
       const rows = await db
         .select()
         .from(users)
-        .where(eq(users.email, cleanEmail))
+        .where(sql`lower(btrim(${users.email})) = ${cleanEmail}`)
         .limit(1);
 
       const u = rows[0];
@@ -1044,7 +1044,7 @@ export function createAuthRouter() {
       const taken = await db
         .select({ id: users.id })
         .from(users)
-        .where(and(eq(users.email, nextEmail), ne(users.id, uid)))
+        .where(and(sql`lower(btrim(${users.email})) = ${nextEmail}`, ne(users.id, uid)))
         .limit(1);
       if (taken.length > 0) {
         return res.status(409).json({
@@ -1170,7 +1170,7 @@ export function createAuthRouter() {
       const collision = await db
         .select({ id: users.id })
         .from(users)
-        .where(and(eq(users.email, nextEmail), ne(users.id, u.id)))
+        .where(and(sql`lower(btrim(${users.email})) = ${nextEmail}`, ne(users.id, u.id)))
         .limit(1);
       if (collision.length > 0) {
         res.status(409).send('This email address is already registered to another account.');

@@ -64,7 +64,7 @@ export function ProfileSettingsPage({ onNavigate }: { onNavigate: (path: string)
     dbUser,
     profile,
     goals,
-    refreshAccount,
+    applyAccountSnapshot,
     resendVerificationEmail,
     requestEmailChange,
     cancelEmailChange,
@@ -216,7 +216,11 @@ export function ProfileSettingsPage({ onNavigate }: { onNavigate: (path: string)
     e.preventDefault();
     setSavingProfile(true);
     try {
-      await apiFetch('/api/me', {
+      const saved = await apiFetch<{
+        user: import('../contexts/AppContext').DbUser;
+        profile: import('../contexts/AppContext').UserProfile | null;
+        goals: import('../contexts/AppContext').NutritionGoals | null;
+      }>('/api/me', {
         method: 'PATCH',
         body: JSON.stringify({
           displayName: displayName.trim() || undefined,
@@ -237,7 +241,7 @@ export function ProfileSettingsPage({ onNavigate }: { onNavigate: (path: string)
           },
         }),
       });
-      await refreshAccount();
+      applyAccountSnapshot(saved);
       showToast(t.profile.savedToast);
     } catch (err: unknown) {
       showToast(err instanceof Error ? err.message : 'Failed to update profile', 'error');
@@ -250,7 +254,11 @@ export function ProfileSettingsPage({ onNavigate }: { onNavigate: (path: string)
     e.preventDefault();
     setSavingGoals(true);
     try {
-      await apiFetch('/api/me', {
+      const saved = await apiFetch<{
+        user: import('../contexts/AppContext').DbUser;
+        profile: import('../contexts/AppContext').UserProfile | null;
+        goals: import('../contexts/AppContext').NutritionGoals | null;
+      }>('/api/me', {
         method: 'PATCH',
         body: JSON.stringify({
           goals: {
@@ -262,7 +270,7 @@ export function ProfileSettingsPage({ onNavigate }: { onNavigate: (path: string)
           },
         }),
       });
-      await refreshAccount();
+      applyAccountSnapshot(saved);
       showToast(t.profile.savedToast);
     } catch (err: unknown) {
       showToast(err instanceof Error ? err.message : 'Failed to save nutrition targets', 'error');

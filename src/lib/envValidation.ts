@@ -98,7 +98,7 @@ export function validateRuntimeEnvironment(
   }
 
   const isServerless = Boolean(
-    env.NETLIFY || env.AWS_LAMBDA_FUNCTION_NAME || env.LAMBDA_TASK_ROOT
+    env.VERCEL || env.NETLIFY || env.AWS_LAMBDA_FUNCTION_NAME || env.LAMBDA_TASK_ROOT
   );
   const authSecret = (env.AUTH_SECRET || '').trim();
   if (isProduction && authSecret.length < 16) {
@@ -174,7 +174,7 @@ export function logStartupEnvironmentReport(
 ): EnvValidationResult {
   const result = validateRuntimeEnvironment(env);
   console.log(
-    `[Startup] env=${result.nodeEnv} db=${result.databaseConfigured ? 'configured' : 'missing'} email=${result.emailProvider} push=${result.pushConfigured ? 'configured' : 'unset'} ai=${result.aiConfigured ? 'configured' : 'unset'}`
+    `[Startup] env=${result.nodeEnv} db=${result.databaseConfigured ? 'configured' : 'missing'} email=${result.emailProvider} emailSandbox=${result.isSandboxSender} push=${result.pushConfigured ? 'configured' : 'unset'} ai=${result.aiConfigured ? 'configured' : 'unset'}`
   );
   for (const err of result.errors) {
     console.error(`[Startup Error] ${err}`);

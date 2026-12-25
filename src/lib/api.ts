@@ -67,13 +67,33 @@ export async function apiFetch<T>(
       : null;
 
   let res: Response;
-  try {
-    res = await fetch(url, {
+  const doFetch = async (overrideToken?: string) => {
+    const reqHeaders = new Headers(headers);
+    if (overrideToken) {
+      reqHeaders.set('Authorization', `Bearer ${overrideToken}`);
+    }
+    return fetch(url, {
       ...fetchOptions,
       signal: fetchOptions.signal ?? controller.signal,
       credentials: 'same-origin',
-      headers,
+      headers: reqHeaders,
     });
+  };
+  try {
+    res = await doFetch();
+    // Automatically refresh Firebase ID token once if expired/rejected with 401
+    if (
+      res.status === 401 &&
+      !skipAuth &&
+      !localSessionToken &&
+      auth.currentUser &&
+      !fetchOptions.signal?.aborted
+    ) {
+      const freshToken = await auth.currentUser.getIdToken(true).catch(() => null);
+      if (freshToken) {
+        res = await doFetch(freshToken);
+      }
+    }
   } catch (err: unknown) {
     if (timedOut) {
       throw new ApiError('TIMEOUT', 0, 'TIMEOUT');

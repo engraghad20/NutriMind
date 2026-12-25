@@ -191,7 +191,7 @@ app.get('/api/me', requireAuth, async (req: AuthRequest, res) => {
 });
 
 const patchMeSchema = z.object({
-  displayName: z.string().min(1).max(100).optional(),
+  displayName: z.string().trim().min(1).max(100).optional(),
   preferredLang: z.enum(['ar', 'en']).optional(),
   onboarded: z.boolean().optional(),
   recalculateGoals: z.boolean().optional(),
@@ -204,8 +204,8 @@ const patchMeSchema = z.object({
       targetWeightKg: z.number().min(25).max(350).optional(),
       activityLevel: z.enum(['sedentary', 'light', 'moderate', 'active', 'athlete']).optional(),
       goalType: z.enum(['lose', 'maintain', 'gain']).optional(),
-      dietaryPreferences: z.array(z.string().max(60)).max(20).optional(),
-      allergies: z.array(z.string().max(60)).max(20).optional(),
+      dietaryPreferences: z.array(z.string().trim().max(60)).max(20).optional(),
+      allergies: z.array(z.string().trim().max(60)).max(20).optional(),
       unitSystem: z.enum(['metric', 'imperial']).optional(),
       notes: z.string().max(500).optional(),
       healthNote: z.string().max(500).optional(),
@@ -225,125 +225,132 @@ const patchMeSchema = z.object({
 app.patch('/api/me', requireAuth, async (req: AuthRequest, res) => {
   const parsed = patchMeSchema.safeParse(req.body);
   if (!parsed.success) {
-    return res.status(400).json({ error: 'Invalid profile fields.' });
+    return res.status(400).json({ error: 'Invalid profile fields.', code: 'INVALID_INPUT' });
   }
 
   try {
     const u = req.dbUser!;
     const data = parsed.data;
+    const userToday =
+      data.profile?.currentWeightKg !== undefined && data.onboarded
+        ? await getUserLocalTodayIso(u.id)
+        : null;
 
-    if (
-      data.displayName !== undefined ||
-      data.preferredLang !== undefined ||
-      data.onboarded !== undefined
-    ) {
-      await db
-        .update(users)
-        .set({
-          ...(data.displayName !== undefined ? { displayName: data.displayName } : {}),
-          ...(data.preferredLang !== undefined ? { preferredLang: data.preferredLang } : {}),
-          ...(data.onboarded !== undefined ? { onboarded: data.onboarded } : {}),
-        })
-        .where(eq(users.id, u.id));
-    }
-
-    const existingProfiles = await db
-      .select()
-      .from(userProfiles)
-      .where(eq(userProfiles.userId, u.id))
-      .limit(1);
-    const currentProfile = existingProfiles[0];
-
-    if (data.profile) {
-      const mergedProfile = {
-        gender: data.profile.gender ?? currentProfile?.gender ?? 'male',
-        age: data.profile.age ?? currentProfile?.age ?? 28,
-        heightCm: data.profile.heightCm ?? currentProfile?.heightCm ?? 172,
-        currentWeightKg: data.profile.currentWeightKg ?? currentProfile?.currentWeightKg ?? 74,
-        targetWeightKg: data.profile.targetWeightKg ?? currentProfile?.targetWeightKg ?? 70,
-        activityLevel: data.profile.activityLevel ?? currentProfile?.activityLevel ?? 'moderate',
-        goalType: data.profile.goalType ?? currentProfile?.goalType ?? 'lose',
-        dietaryPreferences:
-          data.profile.dietaryPreferences ?? currentProfile?.dietaryPreferences ?? [],
-        allergies: data.profile.allergies ?? currentProfile?.allergies ?? [],
-        unitSystem: data.profile.unitSystem ?? currentProfile?.unitSystem ?? 'metric',
-        notes: data.profile.notes ?? currentProfile?.notes ?? '',
-        healthNote: data.profile.healthNote ?? currentProfile?.healthNote ?? '',
-        updatedAt: new Date(),
-      };
-
-      await db
-        .insert(userProfiles)
-        .values({ userId: u.id, ...mergedProfile })
-        .onConflictDoUpdate({
-          target: userProfiles.userId,
-          set: mergedProfile,
-        });
-
-      if (data.recalculateGoals) {
-        const recommended = calculateRecommendedTargets(mergedProfile);
-        await db
-          .insert(nutritionGoals)
-          .values({ userId: u.id, ...recommended, updatedAt: new Date() })
-          .onConflictDoUpdate({
-            target: nutritionGoals.userId,
-            set: { ...recommended, updatedAt: new Date() },
-          });
+    const result = await db.transaction(async (tx) => {
+      if (
+        data.displayName !== undefined ||
+        data.preferredLang !== undefined ||
+        data.onboarded !== undefined
+      ) {
+        await tx
+          .update(users)
+          .set({
+            ...(data.displayName !== undefined ? { displayName: data.displayName } : {}),
+            ...(data.preferredLang !== undefined ? { preferredLang: data.preferredLang } : {}),
+            ...(data.onboarded !== undefined ? { onboarded: data.onboarded } : {}),
+          })
+          .where(eq(users.id, u.id));
       }
 
-      if (data.profile.currentWeightKg !== undefined && data.onboarded) {
-        const userToday = await getUserLocalTodayIso(u.id);
-        const existingTodayWeight = await db
+      if (data.profile) {
+        const existingProfiles = await tx
           .select()
-          .from(weightLogs)
-          .where(and(eq(weightLogs.userId, u.id), eq(weightLogs.logDate, userToday)))
+          .from(userProfiles)
+          .where(eq(userProfiles.userId, u.id))
           .limit(1);
-        if (existingTodayWeight.length === 0) {
-          await db.insert(weightLogs).values({
-            userId: u.id,
-            logDate: userToday,
-            weightKg: data.profile.currentWeightKg,
-            note: 'Initial profile weight',
+        const currentProfile = existingProfiles[0];
+
+        const mergedProfile = {
+          gender: data.profile.gender ?? currentProfile?.gender ?? 'male',
+          age: data.profile.age ?? currentProfile?.age ?? 28,
+          heightCm: data.profile.heightCm ?? currentProfile?.heightCm ?? 172,
+          currentWeightKg: data.profile.currentWeightKg ?? currentProfile?.currentWeightKg ?? 74,
+          targetWeightKg: data.profile.targetWeightKg ?? currentProfile?.targetWeightKg ?? 70,
+          activityLevel: data.profile.activityLevel ?? currentProfile?.activityLevel ?? 'moderate',
+          goalType: data.profile.goalType ?? currentProfile?.goalType ?? 'lose',
+          dietaryPreferences:
+            data.profile.dietaryPreferences ?? currentProfile?.dietaryPreferences ?? [],
+          allergies: data.profile.allergies ?? currentProfile?.allergies ?? [],
+          unitSystem: data.profile.unitSystem ?? currentProfile?.unitSystem ?? 'metric',
+          notes: data.profile.notes ?? currentProfile?.notes ?? '',
+          healthNote: data.profile.healthNote ?? currentProfile?.healthNote ?? '',
+          updatedAt: new Date(),
+        };
+
+        await tx
+          .insert(userProfiles)
+          .values({ userId: u.id, ...mergedProfile })
+          .onConflictDoUpdate({
+            target: userProfiles.userId,
+            set: mergedProfile,
           });
+
+        if (data.recalculateGoals) {
+          const recommended = calculateRecommendedTargets(mergedProfile);
+          await tx
+            .insert(nutritionGoals)
+            .values({ userId: u.id, ...recommended, updatedAt: new Date() })
+            .onConflictDoUpdate({
+              target: nutritionGoals.userId,
+              set: { ...recommended, updatedAt: new Date() },
+            });
+        }
+
+        if (data.profile.currentWeightKg !== undefined && data.onboarded && userToday) {
+          const existingTodayWeight = await tx
+            .select()
+            .from(weightLogs)
+            .where(and(eq(weightLogs.userId, u.id), eq(weightLogs.logDate, userToday)))
+            .limit(1);
+          if (existingTodayWeight.length === 0) {
+            await tx.insert(weightLogs).values({
+              userId: u.id,
+              logDate: userToday,
+              weightKg: data.profile.currentWeightKg,
+              note: 'Initial profile weight',
+            });
+          }
         }
       }
-    }
 
-    if (data.goals && !data.recalculateGoals) {
-      const existingGoals = await db
-        .select()
-        .from(nutritionGoals)
-        .where(eq(nutritionGoals.userId, u.id))
-        .limit(1);
-      const currG = existingGoals[0];
-      const mergedGoals = {
-        dailyCalories: data.goals.dailyCalories ?? currG?.dailyCalories ?? 2000,
-        proteinG: data.goals.proteinG ?? currG?.proteinG ?? 140,
-        carbsG: data.goals.carbsG ?? currG?.carbsG ?? 210,
-        fatsG: data.goals.fatsG ?? currG?.fatsG ?? 65,
-        waterMl: data.goals.waterMl ?? currG?.waterMl ?? 2500,
-        updatedAt: new Date(),
+      if (data.goals && !data.recalculateGoals) {
+        const existingGoals = await tx
+          .select()
+          .from(nutritionGoals)
+          .where(eq(nutritionGoals.userId, u.id))
+          .limit(1);
+        const currG = existingGoals[0];
+        const mergedGoals = {
+          dailyCalories: data.goals.dailyCalories ?? currG?.dailyCalories ?? 2000,
+          proteinG: data.goals.proteinG ?? currG?.proteinG ?? 140,
+          carbsG: data.goals.carbsG ?? currG?.carbsG ?? 210,
+          fatsG: data.goals.fatsG ?? currG?.fatsG ?? 65,
+          waterMl: data.goals.waterMl ?? currG?.waterMl ?? 2500,
+          updatedAt: new Date(),
+        };
+        await tx
+          .insert(nutritionGoals)
+          .values({ userId: u.id, ...mergedGoals })
+          .onConflictDoUpdate({
+            target: nutritionGoals.userId,
+            set: mergedGoals,
+          });
+      }
+
+      const [updatedUser, updatedProfile, updatedGoals] = await Promise.all([
+        tx.select().from(users).where(eq(users.id, u.id)).limit(1),
+        tx.select().from(userProfiles).where(eq(userProfiles.userId, u.id)).limit(1),
+        tx.select().from(nutritionGoals).where(eq(nutritionGoals.userId, u.id)).limit(1),
+      ]);
+
+      return {
+        user: updatedUser[0] ? sanitizePublicUser(updatedUser[0]) : req.dbUser,
+        profile: updatedProfile[0] ?? null,
+        goals: updatedGoals[0] ?? null,
       };
-      await db
-        .insert(nutritionGoals)
-        .values({ userId: u.id, ...mergedGoals })
-        .onConflictDoUpdate({
-          target: nutritionGoals.userId,
-          set: mergedGoals,
-        });
-    }
-
-    const [updatedUser, updatedProfile, updatedGoals] = await Promise.all([
-      db.select().from(users).where(eq(users.id, u.id)).limit(1),
-      db.select().from(userProfiles).where(eq(userProfiles.userId, u.id)).limit(1),
-      db.select().from(nutritionGoals).where(eq(nutritionGoals.userId, u.id)).limit(1),
-    ]);
-
-    res.json({
-      user: updatedUser[0] ? sanitizePublicUser(updatedUser[0]) : req.dbUser,
-      profile: updatedProfile[0],
-      goals: updatedGoals[0],
     });
+
+    res.json(result);
   } catch (err) {
     console.error('PATCH /api/me failed:', err);
     res.status(500).json({ error: 'Unable to save profile updates.' });
@@ -2582,7 +2589,12 @@ app.post(
   express.raw({ type: ['image/*', 'application/octet-stream'], limit: '4mb' }),
   async (req: AuthRequest, res) => {
     const rawOriginalHeader = String(req.headers['x-original-filename'] || req.query.filename || '');
-    const originalFilename = decodeURIComponent(rawOriginalHeader || 'upload.webp').trim();
+    let originalFilename = 'upload.webp';
+    try {
+      originalFilename = decodeURIComponent(rawOriginalHeader || 'upload.webp').trim() || 'upload.webp';
+    } catch {
+      originalFilename = 'upload.webp';
+    }
     const explicitRecipeId = String(req.headers['x-recipe-id'] || req.query.recipeId || '')
       .trim()
       .toLowerCase();
@@ -2845,7 +2857,7 @@ async function startServer() {
     const cachedIndexHtml = fs.existsSync(indexHtmlPath)
       ? fs.readFileSync(indexHtmlPath, 'utf-8')
       : null;
-    const defaultPublicOrigin = 'https://nutrimind-275658058590.europe-west2.run.app';
+    const defaultPublicOrigin = 'https://nutri-mind-dun.vercel.app';
     app.get('*', (_req, res) => {
       res.setHeader('Cache-Control', 'no-cache');
       if (cachedIndexHtml) {

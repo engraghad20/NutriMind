@@ -1,5 +1,4 @@
-import { eq } from 'drizzle-orm';
-import { count } from 'drizzle-orm';
+import { count, eq, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import { foods, notificationPreferences, nutritionGoals, userProfiles, users } from './schema.ts';
 
@@ -651,11 +650,17 @@ export async function getOrCreateUserWithMeta(
 ): Promise<{ user: typeof users.$inferSelect; isNewUser: boolean }> {
   try {
     const cleanEmail = (email || '').trim().toLowerCase();
+    const safeProviderName = (displayName || '').trim();
+    const safeProviderPhoto = (photoUrl || '').trim();
 
     const existingByUid = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
     const existingByEmail =
       existingByUid.length === 0 && cleanEmail && emailVerifiedFromProvider
-        ? await db.select().from(users).where(eq(users.email, cleanEmail)).limit(1)
+        ? await db
+            .select()
+            .from(users)
+            .where(sql`lower(btrim(${users.email})) = ${cleanEmail}`)
+            .limit(1)
         : [];
 
     const existing = existingByUid.length > 0 ? existingByUid : existingByEmail;
@@ -674,26 +679,68 @@ export async function getOrCreateUserWithMeta(
               await db
                 .select({ id: users.id })
                 .from(users)
-                .where(eq(users.email, cleanEmail))
+                .where(sql`lower(btrim(${users.email})) = ${cleanEmail}`)
                 .limit(1)
             ).length === 0
             ? cleanEmail
             : current.email
           : current.email;
-      const updated = await db
-        .update(users)
-        .set({
-          email: safeEmailUpdate,
-          displayName: displayName || current.displayName,
-          photoUrl: photoUrl || current.photoUrl,
-          role: current.role,
-          emailVerified: nextVerified,
-          authProvider: nextProvider,
-          lastLoginAt: new Date(),
-        })
-        .where(eq(users.id, current.id))
-        .returning();
-      return { user: updated[0], isNewUser: false };
+
+      // Preserve any displayName / photoUrl the user already saved — only fill empty fields from Google.
+      const nextDisplayName = current.displayName?.trim()
+        ? current.displayName
+        : safeProviderName || current.displayName;
+      const nextPhotoUrl = current.photoUrl?.trim()
+        ? current.photoUrl
+        : safeProviderPhoto || current.photoUrl;
+
+      const updated = await db.transaction(async (tx) => {
+        const rows = await tx
+          .update(users)
+          .set({
+            email: safeEmailUpdate,
+            displayName: nextDisplayName,
+            photoUrl: nextPhotoUrl,
+            role: current.role,
+            emailVerified: nextVerified,
+            authProvider: nextProvider,
+            lastLoginAt: new Date(),
+          })
+          .where(eq(users.id, current.id))
+          .returning();
+
+        // Guarantee satellite profile/goals/preferences rows exist without overwriting saved values
+        await tx
+          .insert(userProfiles)
+          .values({
+            userId: current.id,
+            gender: 'male',
+            age: 28,
+            heightCm: 172,
+            currentWeightKg: 74,
+            targetWeightKg: 70,
+            activityLevel: 'moderate',
+            goalType: 'lose',
+            dietaryPreferences: [],
+            allergies: [],
+          })
+          .onConflictDoNothing();
+        await tx
+          .insert(nutritionGoals)
+          .values({
+            userId: current.id,
+            dailyCalories: 2000,
+            proteinG: 140,
+            carbsG: 210,
+            fatsG: 65,
+            waterMl: 2500,
+          })
+          .onConflictDoNothing();
+        await tx.insert(notificationPreferences).values({ userId: current.id }).onConflictDoNothing();
+
+        return rows[0] ?? current;
+      });
+      return { user: updated, isNewUser: false };
     }
 
     // RBAC: Never grant admin automatically (not to first user, not by email match).
@@ -705,8 +752,8 @@ export async function getOrCreateUserWithMeta(
         .values({
           uid,
           email: cleanEmail || `${uid}@user.local`,
-          displayName: displayName || (cleanEmail ? cleanEmail.split('@')[0] : 'NutriMind User'),
-          photoUrl,
+          displayName: safeProviderName || (cleanEmail ? cleanEmail.split('@')[0] : 'NutriMind User'),
+          photoUrl: safeProviderPhoto,
           role: 'user',
           preferredLang: 'ar',
           onboarded: false,
@@ -714,24 +761,41 @@ export async function getOrCreateUserWithMeta(
           authProvider: 'google',
           lastLoginAt: new Date(),
         })
-        .onConflictDoNothing({ target: users.uid })
+        .onConflictDoNothing()
         .returning();
 
       if (inserted.length === 0) {
-        // Another concurrent request created this uid first — update lastLoginAt and mark returning
-        const existingRace = await tx
-          .update(users)
-          .set({
-            displayName: displayName || undefined,
-            photoUrl: photoUrl || undefined,
-            emailVerified: emailVerifiedFromProvider ? true : undefined,
-            lastLoginAt: new Date(),
-          })
+        // Another concurrent request created this account first — look up by uid (or verified email) and preserve saved fields
+        const existingRaceByUid = await tx
+          .select()
+          .from(users)
           .where(eq(users.uid, uid))
-          .returning();
+          .limit(1);
+        const existingRace =
+          existingRaceByUid.length > 0
+            ? existingRaceByUid
+            : cleanEmail && emailVerifiedFromProvider
+              ? await tx
+                  .select()
+                  .from(users)
+                  .where(sql`lower(btrim(${users.email})) = ${cleanEmail}`)
+                  .limit(1)
+              : [];
         if (existingRace.length > 0) {
-          return { user: existingRace[0], isNewUser: false };
+          const cur = existingRace[0];
+          const updatedRace = await tx
+            .update(users)
+            .set({
+              displayName: cur.displayName?.trim() ? cur.displayName : safeProviderName || cur.displayName,
+              photoUrl: cur.photoUrl?.trim() ? cur.photoUrl : safeProviderPhoto || cur.photoUrl,
+              emailVerified: cur.emailVerified || emailVerifiedFromProvider,
+              lastLoginAt: new Date(),
+            })
+            .where(eq(users.id, cur.id))
+            .returning();
+          return { user: updatedRace[0] ?? cur, isNewUser: false };
         }
+        throw new Error('Concurrent account creation conflict could not be resolved.');
       }
 
       const user = inserted[0];
@@ -751,7 +815,6 @@ export async function getOrCreateUserWithMeta(
           allergies: [],
         })
         .onConflictDoNothing();
-
       await tx
         .insert(nutritionGoals)
         .values({
@@ -763,11 +826,7 @@ export async function getOrCreateUserWithMeta(
           waterMl: 2500,
         })
         .onConflictDoNothing();
-
-      await tx
-        .insert(notificationPreferences)
-        .values({ userId: user.id })
-        .onConflictDoNothing();
+      await tx.insert(notificationPreferences).values({ userId: user.id }).onConflictDoNothing();
 
       return { user, isNewUser: true };
     });
@@ -778,24 +837,37 @@ export async function getOrCreateUserWithMeta(
     const e = error as { code?: string; cause?: { code?: string } };
     const isUnique = e?.code === '23505' || e?.cause?.code === '23505';
     const cleanEmail = (email || '').trim().toLowerCase();
-    if (isUnique && cleanEmail && emailVerifiedFromProvider) {
-      const existing = await db.select().from(users).where(eq(users.email, cleanEmail)).limit(1);
+    const safeProviderName = (displayName || '').trim();
+    const safeProviderPhoto = (photoUrl || '').trim();
+    if (isUnique) {
+      const existingByUid = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
+      const existing =
+        existingByUid.length > 0
+          ? existingByUid
+          : cleanEmail && emailVerifiedFromProvider
+            ? await db
+                .select()
+                .from(users)
+                .where(sql`lower(btrim(${users.email})) = ${cleanEmail}`)
+                .limit(1)
+            : [];
       if (existing.length > 0) {
+        const cur = existing[0];
         const updated = await db
           .update(users)
           .set({
             lastLoginAt: new Date(),
-            emailVerified: true,
-            photoUrl: photoUrl || existing[0].photoUrl,
-            displayName: displayName || existing[0].displayName,
+            emailVerified: cur.emailVerified || emailVerifiedFromProvider,
+            photoUrl: cur.photoUrl?.trim() ? cur.photoUrl : safeProviderPhoto || cur.photoUrl,
+            displayName: cur.displayName?.trim() ? cur.displayName : safeProviderName || cur.displayName,
             authProvider:
-              existing[0].passwordHash && (existing[0].authProvider === 'email' || existing[0].authProvider === 'both')
+              cur.passwordHash && (cur.authProvider === 'email' || cur.authProvider === 'both')
                 ? 'both'
-                : existing[0].authProvider,
+                : cur.authProvider,
           })
-          .where(eq(users.id, existing[0].id))
+          .where(eq(users.id, cur.id))
           .returning();
-        return { user: updated[0] ?? existing[0], isNewUser: false };
+        return { user: updated[0] ?? cur, isNewUser: false };
       }
     }
     console.error('Failed to get or create user:', error);

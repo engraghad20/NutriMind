@@ -1,0 +1,13 @@
+rules_version = '2';
+
+// NutriMind stores all application data in PostgreSQL (Cloud SQL via Drizzle ORM).
+// Firebase is used strictly for Google Sign-In Authentication (does NOT depend on Firestore rules).
+// Deny all direct client read/write access to Firestore database
+// ai-studio-nutrimind-45e70712-19b0-4a65-90cc-ae0559f79fe8.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

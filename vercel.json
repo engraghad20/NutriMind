@@ -6,6 +6,7 @@
   "rewrites": [
     { "source": "/api/:path*", "destination": "https://nutrimind-275658058590.europe-west2.run.app/api/:path*" },
     { "source": "/media/uploads/:path*", "destination": "https://nutrimind-275658058590.europe-west2.run.app/media/uploads/:path*" },
+    { "source": "/media/recipes/:path*", "destination": "https://nutrimind-275658058590.europe-west2.run.app/media/recipes/:path*" },
     { "source": "/((?!api/|assets/|media/).*)", "destination": "/index.html" }
   ],
   "headers": [

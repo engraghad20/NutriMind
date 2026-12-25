@@ -141,7 +141,7 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
           userId: dbUser.id,
           type: 'system',
           dedupeKey: `welcome:user:${dbUser.id}`,
-          titleAr: 'يا هلا والله! نوّرت NutriMind',
+          titleAr: 'يا هلا والله! نوّرت NutriMind 💚',
           titleEn: firstName ? `Welcome to NutriMind, ${firstName}!` : 'Welcome to NutriMind!',
           bodyAr: firstName
             ? `يا هلا والله ${firstName}! تم إنشاء حسابك بنجاح، سعيدين بانضمامك معنا وبداية رحلتك الصحية.`

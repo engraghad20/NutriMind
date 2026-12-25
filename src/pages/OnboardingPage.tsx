@@ -24,7 +24,7 @@ const ALLERGY_OPTIONS = [
 ];
 
 export function OnboardingPage({ onComplete }: { onComplete: () => void }) {
-  const { lang, t, refreshAccount, showToast } = useApp();
+  const { lang, t, applyAccountSnapshot, showToast } = useApp();
   const isAr = lang === 'ar';
   const [initialDraft] = useState(() => loadCalcDraft());
   const [step, setStep] = useState(1);
@@ -82,7 +82,11 @@ export function OnboardingPage({ onComplete }: { onComplete: () => void }) {
     setError(null);
     setSubmitting(true);
     try {
-      await apiFetch('/api/me', {
+      const saved = await apiFetch<{
+        user: import('../contexts/AppContext').DbUser;
+        profile: import('../contexts/AppContext').UserProfile | null;
+        goals: import('../contexts/AppContext').NutritionGoals | null;
+      }>('/api/me', {
         method: 'PATCH',
         body: JSON.stringify({
           onboarded: true,
@@ -118,7 +122,7 @@ export function OnboardingPage({ onComplete }: { onComplete: () => void }) {
       }).catch(() => {});
 
       clearCalcDraft();
-      await refreshAccount();
+      applyAccountSnapshot(saved);
       showToast(t.profile.savedToast);
       onComplete();
     } catch (err: unknown) {

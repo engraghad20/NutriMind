@@ -220,7 +220,7 @@ export function clearSessionCookie(req: Request, res: Response): void {
 }
 
 export function resolveRequestOrigin(req: Request): string {
-  const configured = (process.env.APP_URL || '').trim();
+  const configured = (process.env.PUBLIC_APP_URL || process.env.APP_URL || '').trim();
   if (configured && (configured.startsWith('https://') || configured.startsWith('http://'))) {
     return configured.replace(/\/+$/, '');
   }

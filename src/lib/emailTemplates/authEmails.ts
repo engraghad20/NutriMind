@@ -1,4 +1,4 @@
-export const VERIFIED_PUBLIC_APP_URL = 'https://nutrimind-275658058590.europe-west2.run.app';
+export const VERIFIED_PUBLIC_APP_URL = 'https://nutri-mind-dun.vercel.app';
 export const VERIFIED_EMAIL_LOGO_PATH = '/email-logo.png';
 export const EMAIL_LOGO_CID = 'nutrimind-logo';
 

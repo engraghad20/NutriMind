@@ -275,7 +275,13 @@ export function getEmailSenderDomain(): string {
 }
 
 export function isSandboxEmailSender(): boolean {
-  return false;
+  const smtp = resolveSmtpConfig();
+  const fromDomain = getEmailSenderDomain();
+  return (
+    Boolean(smtp?.host.toLowerCase().includes('resend.com')) ||
+    Boolean(smtp?.user.toLowerCase() === 'resend') ||
+    fromDomain === 'resend.dev'
+  );
 }
 
 export function getEmailConfigSummary() {
@@ -286,10 +292,7 @@ export function getEmailConfigSummary() {
   const fromDomain = getEmailSenderDomain();
   const rawLogoEnv = (process.env.EMAIL_LOGO_URL || '').trim();
   const inlineLogoReady = loadInlineEmailLogoBuffer() !== null;
-  const isSandboxSender =
-    Boolean(smtp?.host.toLowerCase().includes('resend.com')) ||
-    Boolean(smtp?.user.toLowerCase() === 'resend') ||
-    fromDomain === 'resend.dev';
+  const isSandboxSender = isSandboxEmailSender();
   return {
     provider,
     liveDeliveryEnabled: provider === 'smtp',

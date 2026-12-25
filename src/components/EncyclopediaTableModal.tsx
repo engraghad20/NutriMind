@@ -144,8 +144,70 @@ export function EncyclopediaTableModal({
           </div>
 
           {/* Scrollable Body: Summary Table + Official Sources */}
-          <div className="p-5 sm:p-7 space-y-6 overflow-y-auto flex-1">
-            <div className="rounded-2xl bg-white dark:bg-[#18251D] border border-[#1C2921]/8 dark:border-white/10 overflow-x-auto">
+          <div className="p-4 sm:p-7 space-y-6 overflow-y-auto flex-1">
+            {/* Mobile-friendly card list (< md) */}
+            <div className="md:hidden space-y-2.5">
+              {rows.length === 0 ? (
+                <div className="rounded-2xl bg-white dark:bg-[#18251D] border border-[#1C2921]/8 dark:border-white/10 p-6 text-center text-xs text-[#5A695F] dark:text-[#9EB3A5]">
+                  {isAr ? 'لا توجد نتائج مطابقة للبحث.' : 'No matching recipes found.'}
+                </div>
+              ) : (
+                rows.map((item) => {
+                  const cat = CURATED_CATEGORY_META.find((c) => c.id === item.category);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onSelectMeal(item)}
+                      className="w-full text-start rounded-2xl bg-white dark:bg-[#18251D] border border-[#1C2921]/8 dark:border-white/10 p-3.5 space-y-2.5 hover:bg-[#EDF3EC]/70 dark:hover:bg-[#243D2D]/25 transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-[#1C2921] dark:text-[#EEF5F0] truncate">
+                            {isAr ? item.titleAr : item.titleEn}
+                          </p>
+                          <p className="text-[11px] text-[#5A695F] dark:text-[#9EB3A5]">
+                            {isAr ? cat?.labelAr : cat?.labelEn} · {item.servingGrams}g
+                          </p>
+                        </div>
+                        <span className="text-sm font-extrabold text-[#243D2D] dark:text-[#7BC47F] tabular-nums shrink-0">
+                          {item.calories} {isAr ? 'سعرة' : 'kcal'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2 text-[11px] tabular-nums pt-2 border-t border-[#1C2921]/6 dark:border-white/8">
+                        <div>
+                          <span className="text-[#5A695F] dark:text-[#9EB3A5] block">{isAr ? 'بروتين' : 'Protein'}</span>
+                          <span className="font-semibold text-[#1C2921] dark:text-[#EEF5F0]">{item.proteinG}g</span>
+                        </div>
+                        <div>
+                          <span className="text-[#5A695F] dark:text-[#9EB3A5] block">{isAr ? 'كربوهيدرات' : 'Carbs'}</span>
+                          <span className="font-semibold text-[#1C2921] dark:text-[#EEF5F0]">{item.carbsG}g</span>
+                        </div>
+                        <div>
+                          <span className="text-[#5A695F] dark:text-[#9EB3A5] block">{isAr ? 'دهون' : 'Fats'}</span>
+                          <span className="font-semibold text-[#1C2921] dark:text-[#EEF5F0]">{item.fatsG}g</span>
+                        </div>
+                        <div>
+                          <span className="text-[#5A695F] dark:text-[#9EB3A5] block">{isAr ? 'ألياف' : 'Fiber'}</span>
+                          <span className="font-semibold text-[#1C2921] dark:text-[#EEF5F0]">{item.fiberG}g</span>
+                        </div>
+                        <div>
+                          <span className="text-[#5A695F] dark:text-[#9EB3A5] block">{isAr ? 'سكر مضاف' : 'Added Sugar'}</span>
+                          <span className="font-semibold text-[#1C2921] dark:text-[#EEF5F0]">{item.addedSugarG}g</span>
+                        </div>
+                        <div>
+                          <span className="text-[#5A695F] dark:text-[#9EB3A5] block">{isAr ? 'صوديوم' : 'Sodium'}</span>
+                          <span className="font-semibold text-[#1C2921] dark:text-[#EEF5F0]">{item.sodiumMg}mg</span>
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Full scientific table (md+) */}
+            <div className="hidden md:block rounded-2xl bg-white dark:bg-[#18251D] border border-[#1C2921]/8 dark:border-white/10 overflow-x-auto">
               <table className="w-full text-start text-xs border-collapse min-w-[760px] tabular-nums">
                 <thead>
                   <tr className="border-b border-[#1C2921]/10 dark:border-white/10 bg-[#F4F1EA] dark:bg-[#1E2F24] text-[#46564B] dark:text-[#A9BCB0]">
@@ -193,10 +255,16 @@ export function EncyclopediaTableModal({
                     return (
                       <tr
                         key={item.id}
-                        onClick={() => {
-                          onSelectMeal(item);
+                        tabIndex={0}
+                        role="button"
+                        onClick={() => onSelectMeal(item)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            onSelectMeal(item);
+                          }
                         }}
-                        className="hover:bg-[#EDF3EC]/70 dark:hover:bg-[#243D2D]/25 transition-colors cursor-pointer"
+                        className="hover:bg-[#EDF3EC]/70 dark:hover:bg-[#243D2D]/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#243D2D] transition-colors cursor-pointer"
                       >
                         <td className="py-2.5 px-4 font-semibold text-[#1C2921] dark:text-[#EEF5F0]">
                           {isAr ? item.titleAr : item.titleEn}
