@@ -1,2 +1,4 @@
-/api/*  /.netlify/functions/api/:splat  200!
-/*      /index.html                     200
+/api/ai/assistant  /.netlify/functions/ai-assistant-stream      200!
+/media/uploads/*   /.netlify/functions/media-upload-serve/:splat  200!
+/api/*             /.netlify/functions/api/:splat                 200!
+/*                 /index.html                                    200
