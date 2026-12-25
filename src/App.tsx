@@ -452,7 +452,7 @@ function GlobalToasts() {
                 aria-hidden="true"
                 initial={{ scaleX: 1 }}
                 animate={{ scaleX: 0 }}
-                transition={{ duration: toast.title ? 4.8 : 4.2, ease: 'linear' }}
+                transition={{ duration: (toast.durationMs ?? (toast.title ? 4800 : 4200)) / 1000, ease: 'linear' }}
                 style={{ transformOrigin: lang === 'ar' ? 'right' : 'left' }}
                 className={`absolute bottom-0 inset-x-0 h-[3px] ${
                   isError

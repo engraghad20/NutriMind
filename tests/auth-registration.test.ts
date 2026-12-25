@@ -59,10 +59,14 @@ async function run() {
       user1Cookie = getCookiePair(setCookie);
 
       const body = (await res.json()) as {
+        authEvent?: string;
+        isNewUser?: boolean;
         token: string;
         user: Record<string, unknown>;
         emailDelivery?: { welcomeStatus?: string; verifyStatus?: string };
       };
+      assert.equal(body.authEvent, 'signup_success', 'Expected authEvent=signup_success on registration');
+      assert.equal(body.isNewUser, true, 'Expected isNewUser=true on registration');
       assert.ok(typeof body.token === 'string' && body.token.startsWith('nm1.'));
       assert.equal(body.user.email, email1);
       assert.equal(body.user.role, 'user');
@@ -139,8 +143,8 @@ async function run() {
       assert.ok(enBody.error?.toLowerCase().includes('email'));
     });
 
-    // 4. Weak password
-    await test('Weak password (<6 chars) rejected with 400 INVALID_INPUT', async () => {
+    // 4. Weak & whitespace-only password
+    await test('Weak password (<6 chars) and whitespace-only password rejected with 400 INVALID_INPUT', async () => {
       const res = await fetch(`${BASE}/api/auth/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
@@ -154,6 +158,20 @@ async function run() {
       assert.equal(res.status, 400);
       const body = (await res.json()) as { code?: string };
       assert.equal(body.code, 'INVALID_INPUT');
+
+      const wsRes = await fetch(`${BASE}/api/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        body: JSON.stringify({
+          displayName: 'Valid Name',
+          email: `ws-${stamp}@nutrimind-test.invalid`,
+          password: '        ',
+          preferredLang: 'ar',
+        }),
+      });
+      assert.equal(wsRes.status, 400);
+      const wsBody = (await wsRes.json()) as { code?: string };
+      assert.equal(wsBody.code, 'INVALID_INPUT');
     });
 
     // 5. Empty fields & oversized fields
@@ -210,14 +228,30 @@ async function run() {
       assert.equal(dupBody.code, 'EMAIL_ALREADY_EXISTS');
     });
 
-    // 7. Wrong password rejected + Valid login succeeds + Cookie session restores + Logout clears session
-    await test('Wrong password rejected (401), valid login works, cookie session persists, logout clears it', async () => {
+    // 7. Wrong password / unknown email rejected + Valid login + Session restore + Server-side logout revocation
+    await test('Wrong password/unknown email rejected (401), login returns login_success, logout revokes token & cookie server-side', async () => {
       const badLogin = await fetch(`${BASE}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
         body: JSON.stringify({ email: email1, password: 'WrongPassword!', preferredLang: 'ar' }),
       });
       assert.equal(badLogin.status, 401);
+      const badBody = (await badLogin.json()) as { code?: string; authEvent?: string };
+      assert.equal(badBody.code, 'INVALID_CREDENTIALS');
+      assert.equal(badBody.authEvent, undefined, 'Failed login must never emit authEvent');
+
+      const unknownLogin = await fetch(`${BASE}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        body: JSON.stringify({
+          email: `missing-${stamp}@nutrimind-test.invalid`,
+          password: 'SomePassword123!',
+          preferredLang: 'ar',
+        }),
+      });
+      assert.equal(unknownLogin.status, 401);
+      const unknownBody = (await unknownLogin.json()) as { code?: string };
+      assert.equal(unknownBody.code, 'INVALID_CREDENTIALS');
 
       const goodLogin = await fetch(`${BASE}/api/auth/login`, {
         method: 'POST',
@@ -225,31 +259,97 @@ async function run() {
         body: JSON.stringify({ email: email1, password: pw1, preferredLang: 'ar' }),
       });
       assert.equal(goodLogin.status, 200);
-      const loginBody = (await goodLogin.json()) as { token: string; user: { id: number } };
+      const loginBody = (await goodLogin.json()) as {
+        authEvent?: string;
+        isNewUser?: boolean;
+        token: string;
+        user: { id: number };
+      };
+      assert.equal(loginBody.authEvent, 'login_success', 'Expected authEvent=login_success on login');
+      assert.equal(loginBody.isNewUser, false, 'Expected isNewUser=false on login');
       assert.equal(loginBody.user.id, user1Id);
+      const loginCookie = getCookiePair(goodLogin.headers.get('set-cookie'));
 
       // Session bootstrap via HttpOnly cookie
       const sessRes = await fetch(`${BASE}/api/auth/session`, {
         method: 'POST',
-        headers: { Cookie: user1Cookie, 'X-Requested-With': 'XMLHttpRequest' },
+        headers: { Cookie: loginCookie || user1Cookie, 'X-Requested-With': 'XMLHttpRequest' },
       });
       assert.equal(sessRes.status, 200);
-      const sessBody = (await sessRes.json()) as { authenticated: boolean; user?: { id: number } };
+      const sessBody = (await sessRes.json()) as {
+        authenticated: boolean;
+        authEvent?: string;
+        user?: { id: number };
+      };
       assert.equal(sessBody.authenticated, true);
+      assert.equal(sessBody.authEvent, 'session_restored');
       assert.equal(sessBody.user?.id, user1Id);
 
-      // Logout clears cookie
+      // Logout revokes token_version server-side and clears cookie
       const logoutRes = await fetch(`${BASE}/api/auth/logout`, {
         method: 'POST',
-        headers: { Cookie: user1Cookie, 'X-Requested-With': 'XMLHttpRequest' },
+        headers: {
+          Authorization: `Bearer ${loginBody.token}`,
+          Cookie: loginCookie || user1Cookie,
+          'X-Requested-With': 'XMLHttpRequest',
+        },
       });
       assert.equal(logoutRes.status, 200);
+      const logoutBody = (await logoutRes.json()) as { ok?: boolean; authEvent?: string };
+      assert.equal(logoutBody.ok, true);
+      assert.equal(logoutBody.authEvent, 'logout_success');
       const clearedCookie = logoutRes.headers.get('set-cookie') || '';
       assert.ok(clearedCookie.includes('Max-Age=0'), 'Expected logout cookie Max-Age=0');
+
+      // Reusing revoked Bearer token MUST return 401
+      const revokedBearerMe = await fetch(`${BASE}/api/me`, {
+        headers: { Authorization: `Bearer ${loginBody.token}` },
+      });
+      assert.equal(revokedBearerMe.status, 401, 'Revoked Bearer token must be rejected after logout');
+
+      // Reusing old cookie on /api/auth/session MUST return authenticated: false
+      const revokedSessRes = await fetch(`${BASE}/api/auth/session`, {
+        method: 'POST',
+        headers: { Cookie: loginCookie || user1Cookie, 'X-Requested-With': 'XMLHttpRequest' },
+      });
+      assert.equal(revokedSessRes.status, 200);
+      const revokedSessBody = (await revokedSessRes.json()) as { authenticated: boolean };
+      assert.equal(revokedSessBody.authenticated, false, 'Revoked cookie must not restore session');
+
+      // Re-login to obtain fresh valid token for cleanup deletion
+      const cleanupLogin = await fetch(`${BASE}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        body: JSON.stringify({ email: email1, password: pw1, preferredLang: 'ar' }),
+      });
+      assert.equal(cleanupLogin.status, 200);
+      const cleanupBody = (await cleanupLogin.json()) as { token: string };
+      createdTokens.push(cleanupBody.token);
 
       // Protected endpoint rejects unauthenticated call
       const unauthMe = await fetch(`${BASE}/api/me`);
       assert.equal(unauthMe.status, 401);
+    });
+
+    // 8. /api/auth/google-session rejects unauthenticated and local Bearer tokens
+    await test('POST /api/auth/google-session rejects unauthenticated (401) and non-Firebase local tokens (400)', async () => {
+      const noAuthRes = await fetch(`${BASE}/api/auth/google-session`, {
+        method: 'POST',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+      });
+      assert.equal(noAuthRes.status, 401);
+
+      const latestToken = createdTokens[createdTokens.length - 1];
+      const localRes = await fetch(`${BASE}/api/auth/google-session`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${latestToken}`,
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+      });
+      assert.equal(localRes.status, 400);
+      const localBody = (await localRes.json()) as { code?: string };
+      assert.equal(localBody.code, 'INVALID_AUTH_SOURCE');
     });
   } finally {
     // Clean up strictly synthetic test accounts created by this suite

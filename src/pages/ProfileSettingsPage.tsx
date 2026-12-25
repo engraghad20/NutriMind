@@ -419,7 +419,7 @@ export function ProfileSettingsPage({ onNavigate }: { onNavigate: (path: string)
     setDeleting(true);
     try {
       await apiFetch('/api/me', { method: 'DELETE' });
-      await logout();
+      await logout({ silent: true });
       setDeleteModalOpen(false);
       onNavigate('/');
     } catch (err: unknown) {

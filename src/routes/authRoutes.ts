@@ -12,7 +12,7 @@ import {
   users,
 } from '../db/schema.ts';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
-import { createRateLimiter } from '../middleware/security.ts';
+import { consumeSharedRateLimit, createRateLimiter } from '../middleware/security.ts';
 import {
   clearSessionCookie,
   generateOpaqueToken,
@@ -52,10 +52,16 @@ const authWriteLimiter = createRateLimiter({
   keyPrefix: 'auth_write',
 });
 
+const DUMMY_PASSWORD_HASH = hashPassword(crypto.randomBytes(24).toString('hex'));
+
 const registerSchema = z.object({
   displayName: z.string().trim().min(2).max(100),
   email: z.string().trim().email().max(160),
-  password: z.string().min(6).max(128),
+  password: z
+    .string()
+    .min(6)
+    .max(128)
+    .refine((v) => v.trim().length >= 6, 'Password cannot be whitespace only.'),
   preferredLang: z.enum(['ar', 'en']).default('ar'),
 });
 
@@ -234,10 +240,10 @@ export function createAuthRouter() {
           userId: createdUser.id,
           type: 'system',
           dedupeKey: `welcome:user:${createdUser.id}`,
-          titleAr: 'يا هلا بك في NutriMind! 🎉',
-          titleEn: 'Welcome to NutriMind! 🎉',
-          bodyAr: 'تم إنشاء حسابك بنجاح. بداية جميلة لرحلتك الصحية — ابدأ بحساب هدفك اليومي واختيار وجباتك.',
-          bodyEn: 'Your account is ready! Start your healthy journey by setting your daily goal and planning your meals.',
+          titleAr: 'أهلًا بك في NutriMind',
+          titleEn: 'Welcome to NutriMind',
+          bodyAr: 'تم إنشاء حسابك بنجاح، أهلًا بك في NutriMind.',
+          bodyEn: 'Your account has been created successfully. Welcome to NutriMind.',
           actionRoute: '/onboarding',
           scheduledFor: new Date().toISOString().slice(11, 16),
           channel: 'in_app',
@@ -282,6 +288,8 @@ export function createAuthRouter() {
       }
 
       res.status(201).json({
+        authEvent: 'signup_success',
+        isNewUser: true,
         token: sessionToken,
         user: sanitizePublicUser(createdUser),
         emailProvider: getConfiguredEmailProvider(),
@@ -315,18 +323,45 @@ export function createAuthRouter() {
   // POST /api/auth/login — Email + Password sign in
   // -------------------------------------------------------------------------
   router.post('/login', authWriteLimiter, async (req, res) => {
+    const rawLang =
+      req.body && typeof req.body === 'object'
+        ? (req.body as { preferredLang?: unknown }).preferredLang
+        : undefined;
+    const reqLang = rawLang === 'en' ? 'en' : 'ar';
+
     const parsed = loginSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({
-        error: 'Valid email and password are required.',
+        error:
+          reqLang === 'ar'
+            ? 'يرجى إدخال بريد إلكتروني صحيح وكلمة المرور.'
+            : 'Valid email and password are required.',
         code: 'INVALID_INPUT',
       });
     }
 
-    const cleanEmail = parsed.data.email.toLowerCase();
-    const reqLang = parsed.data.preferredLang === 'en' ? 'en' : 'ar';
+    const cleanEmail = parsed.data.email.trim().toLowerCase();
+    const lang = parsed.data.preferredLang === 'en' ? 'en' : reqLang;
+    const emailHashKey = `login_email:${crypto.createHash('sha256').update(cleanEmail).digest('hex')}`;
 
     try {
+      const emailLimit = await consumeSharedRateLimit({
+        key: emailHashKey,
+        windowMs: 15 * 60 * 1000,
+        maxRequests: 10,
+      });
+      if (!emailLimit.allowed) {
+        res.setHeader('Retry-After', String(emailLimit.retryAfterSec));
+        return res.status(429).json({
+          error:
+            lang === 'ar'
+              ? 'تم إرسال محاولات كثيرة لهذا الحساب مؤقتًا. انتظر قليلًا ثم أعد المحاولة.'
+              : 'Too many sign-in attempts for this account. Please wait a moment and try again.',
+          code: 'RATE_LIMITED',
+          retryAfterSec: emailLimit.retryAfterSec,
+        });
+      }
+
       const rows = await db
         .select()
         .from(users)
@@ -334,10 +369,14 @@ export function createAuthRouter() {
         .limit(1);
 
       const user = rows[0];
-      if (!user || !user.passwordHash || !verifyPassword(parsed.data.password, user.passwordHash)) {
+      const passwordMatches = verifyPassword(
+        parsed.data.password,
+        user?.passwordHash || DUMMY_PASSWORD_HASH
+      );
+      if (!user || !user.passwordHash || !passwordMatches) {
         return res.status(401).json({
           error:
-            reqLang === 'ar'
+            lang === 'ar'
               ? 'البريد الإلكتروني أو كلمة المرور غير صحيحة.'
               : 'Incorrect email or password.',
           code: 'INVALID_CREDENTIALS',
@@ -371,10 +410,10 @@ export function createAuthRouter() {
           userId: updatedUser.id,
           type: 'system',
           dedupeKey: `login_welcome:${updatedUser.id}:${todayBucket}`,
-          titleAr: 'نورتنا من جديد! 💚',
-          titleEn: 'Welcome back! 💚',
-          bodyAr: 'تم تسجيل دخولك بنجاح. يلا نكمل رحلتنا الصحية!',
-          bodyEn: 'You are signed in. Let us keep your healthy routine moving!',
+          titleAr: 'أهلًا بعودتك!',
+          titleEn: 'Welcome back!',
+          bodyAr: 'أهلًا بعودتك! تم تسجيل دخولك بنجاح.',
+          bodyEn: 'Welcome back! You have signed in successfully.',
           actionRoute: '/dashboard',
           scheduledFor: new Date().toISOString().slice(11, 16),
           channel: 'in_app',
@@ -400,14 +439,87 @@ export function createAuthRouter() {
       }
 
       res.json({
+        authEvent: 'login_success',
+        isNewUser: false,
         token: sessionToken,
         user: sanitizePublicUser(updatedUser),
       });
     } catch (err) {
       console.error('POST /api/auth/login failed:', err);
       res.status(500).json({
-        error: 'Unable to sign in right now. Please try again.',
+        error:
+          lang === 'ar'
+            ? 'تعذر تسجيل الدخول حاليًا. يرجى إعادة المحاولة بعد قليل.'
+            : 'Unable to sign in right now. Please try again.',
         code: 'LOGIN_FAILED',
+      });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // POST /api/auth/google-session — Sync verified Firebase Google Sign-In event
+  // -------------------------------------------------------------------------
+  router.post('/google-session', requireAuth, authWriteLimiter, async (req: AuthRequest, res) => {
+    if (req.authSource !== 'firebase' || !req.dbUser) {
+      return res.status(400).json({
+        error: 'Google authentication token required.',
+        code: 'INVALID_AUTH_SOURCE',
+      });
+    }
+
+    const isNewUser = Boolean(req.isNewDbUser);
+    const u = req.dbUser;
+
+    try {
+      if (!isNewUser) {
+        const todayBucket = new Date().toISOString().slice(0, 10);
+        await db
+          .insert(notifications)
+          .values({
+            userId: u.id,
+            type: 'system',
+            dedupeKey: `login_welcome:${u.id}:${todayBucket}`,
+            titleAr: 'أهلًا بعودتك!',
+            titleEn: 'Welcome back!',
+            bodyAr: 'أهلًا بعودتك! تم تسجيل دخولك بنجاح.',
+            bodyEn: 'Welcome back! You have signed in successfully.',
+            actionRoute: '/dashboard',
+            scheduledFor: new Date().toISOString().slice(11, 16),
+            channel: 'in_app',
+          })
+          .onConflictDoNothing()
+          .catch(() => undefined);
+
+        if (isOptionalEmailEnabled()) {
+          try {
+            const ctx = await buildEmailStatsForUserId(u.id);
+            if (ctx) {
+              ctx.appUrl = resolvePublicEmailAppUrl(resolveRequestOrigin(req));
+              const ua = String(req.headers['user-agent'] || 'Web Browser').slice(0, 100);
+              await dispatchReturningLoginEmails({
+                userId: u.id,
+                accountCreatedAt: u.createdAt,
+                context: ctx,
+                userAgent: ua,
+              });
+            }
+          } catch (emailErr) {
+            console.error('Google returning login email dispatch error:', emailErr);
+          }
+        }
+      }
+
+      res.json({
+        ok: true,
+        authEvent: isNewUser ? 'signup_success' : 'login_success',
+        isNewUser,
+        user: u,
+      });
+    } catch (err) {
+      console.error('POST /api/auth/google-session failed:', err);
+      res.status(500).json({
+        error: 'Unable to synchronize Google session right now.',
+        code: 'GOOGLE_SESSION_FAILED',
       });
     }
   });
@@ -433,7 +545,7 @@ export function createAuthRouter() {
 
     try {
       const rows = await db.select().from(users).where(eq(users.id, verified.userId)).limit(1);
-      if (rows.length === 0) {
+      if (rows.length === 0 || rows[0].uid !== verified.uid) {
         clearSessionCookie(req, res);
         return res.json({ authenticated: false, token: null, user: null });
       }
@@ -450,6 +562,7 @@ export function createAuthRouter() {
       });
       res.json({
         authenticated: true,
+        authEvent: 'session_restored',
         token: freshToken,
         user: sanitizePublicUser(u),
       });
@@ -460,14 +573,48 @@ export function createAuthRouter() {
   });
 
   // -------------------------------------------------------------------------
-  // POST /api/auth/logout — Clear HttpOnly session cookie
+  // POST /api/auth/logout — Revoke server-side token version & clear HttpOnly cookie
   // -------------------------------------------------------------------------
-  router.post('/logout', (req, res) => {
+  router.post('/logout', async (req, res) => {
     if (!hasAjaxOrSameOriginCheck(req)) {
       return res.status(403).json({ error: 'Cross-origin logout blocked.' });
     }
+
+    const authHeader = req.headers.authorization;
+    const bearerToken =
+      authHeader && authHeader.startsWith('Bearer ')
+        ? authHeader.slice('Bearer '.length).trim()
+        : '';
+    const cookies = parseCookieHeader(req.headers.cookie);
+    const cookieToken = cookies[SESSION_COOKIE_NAME] || '';
+    const candidate = bearerToken.startsWith('nm1.')
+      ? bearerToken
+      : cookieToken.startsWith('nm1.')
+        ? cookieToken
+        : '';
+
+    if (candidate) {
+      const verified = verifySessionToken(candidate);
+      if (verified) {
+        try {
+          await db
+            .update(users)
+            .set({ tokenVersion: sql`${users.tokenVersion} + 1` })
+            .where(
+              and(
+                eq(users.id, verified.userId),
+                eq(users.uid, verified.uid),
+                eq(users.tokenVersion, verified.tokenVersion)
+              )
+            );
+        } catch (err) {
+          console.error('POST /api/auth/logout token revocation failed:', err);
+        }
+      }
+    }
+
     clearSessionCookie(req, res);
-    res.json({ ok: true });
+    res.json({ ok: true, authEvent: 'logout_success' });
   });
 
   // -------------------------------------------------------------------------

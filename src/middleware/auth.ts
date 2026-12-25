@@ -36,6 +36,7 @@ export interface AuthRequest extends Request {
   firebaseUser?: DecodedFirebaseIdToken;
   authSource?: 'local' | 'firebase';
   dbUser?: DbUser;
+  isNewDbUser?: boolean;
 }
 
 function hasSameOriginOrAjaxHeader(req: Request): boolean {
@@ -94,7 +95,7 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
         .from(users)
         .where(eq(users.id, verified.userId))
         .limit(1);
-      if (rows.length === 0) {
+      if (rows.length === 0 || rows[0].uid !== verified.uid) {
         return res.status(401).json({ error: 'Account no longer exists.' });
       }
       if ((rows[0].tokenVersion ?? 1) !== (verified.tokenVersion ?? 1)) {
@@ -127,23 +128,24 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
       Boolean(decoded.email_verified)
     );
     req.dbUser = sanitizePublicUser(dbUser);
+    req.isNewDbUser = isNewUser;
     if (isNewUser) {
-      void db
+      await db
         .insert(notifications)
         .values({
           userId: dbUser.id,
           type: 'system',
           dedupeKey: `welcome:user:${dbUser.id}`,
-          titleAr: 'يا هلا بك في NutriMind! 🎉',
-          titleEn: 'Welcome to NutriMind! 🎉',
-          bodyAr: 'تم إنشاء حسابك بنجاح. بداية جميلة لرحلتك الصحية — ابدأ بحساب هدفك اليومي واختيار وجباتك.',
-          bodyEn: 'Your account is ready! Start your healthy journey by setting your daily goal and planning your meals.',
+          titleAr: 'أهلًا بك في NutriMind',
+          titleEn: 'Welcome to NutriMind',
+          bodyAr: 'تم إنشاء حسابك بنجاح، أهلًا بك في NutriMind.',
+          bodyEn: 'Your account has been created successfully. Welcome to NutriMind.',
           actionRoute: '/onboarding',
           scheduledFor: new Date().toISOString().slice(11, 16),
           channel: 'in_app',
         })
         .onConflictDoNothing()
-        .catch(() => {});
+        .catch(() => undefined);
 
       if (isOptionalEmailEnabled()) {
         const appOrigin = resolvePublicEmailAppUrl(resolveRequestOrigin(req));

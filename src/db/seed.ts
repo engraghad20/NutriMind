@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { count } from 'drizzle-orm';
 import { db } from './index.ts';
-import { foods, nutritionGoals, userProfiles, users } from './schema.ts';
+import { foods, notificationPreferences, nutritionGoals, userProfiles, users } from './schema.ts';
 
 const INITIAL_FOODS = [
   // Breakfast dishes & ingredients
@@ -699,64 +699,105 @@ export async function getOrCreateUserWithMeta(
     // RBAC: Never grant admin automatically (not to first user, not by email match).
     // All newly created accounts start strictly as 'user'.
     // Admin bootstrap must run via the authorized bootstrap flow after email verification.
-    const inserted = await db
-      .insert(users)
-      .values({
-        uid,
-        email: cleanEmail || `${uid}@user.local`,
-        displayName: displayName || (cleanEmail ? cleanEmail.split('@')[0] : 'NutriMind User'),
-        photoUrl,
-        role: 'user',
-        preferredLang: 'ar',
-        onboarded: false,
-        emailVerified: emailVerifiedFromProvider,
-        authProvider: 'google',
-        lastLoginAt: new Date(),
-      })
-      .onConflictDoUpdate({
-        target: users.uid,
-        set: {
+    const provisionResult = await db.transaction(async (tx) => {
+      const inserted = await tx
+        .insert(users)
+        .values({
+          uid,
           email: cleanEmail || `${uid}@user.local`,
-          displayName: displayName || 'NutriMind User',
+          displayName: displayName || (cleanEmail ? cleanEmail.split('@')[0] : 'NutriMind User'),
           photoUrl,
+          role: 'user',
+          preferredLang: 'ar',
+          onboarded: false,
           emailVerified: emailVerifiedFromProvider,
+          authProvider: 'google',
           lastLoginAt: new Date(),
-        },
-      })
-      .returning();
+        })
+        .onConflictDoNothing({ target: users.uid })
+        .returning();
 
-    const user = inserted[0];
+      if (inserted.length === 0) {
+        // Another concurrent request created this uid first — update lastLoginAt and mark returning
+        const existingRace = await tx
+          .update(users)
+          .set({
+            displayName: displayName || undefined,
+            photoUrl: photoUrl || undefined,
+            emailVerified: emailVerifiedFromProvider ? true : undefined,
+            lastLoginAt: new Date(),
+          })
+          .where(eq(users.uid, uid))
+          .returning();
+        if (existingRace.length > 0) {
+          return { user: existingRace[0], isNewUser: false };
+        }
+      }
 
-    await db
-      .insert(userProfiles)
-      .values({
-        userId: user.id,
-        gender: 'male',
-        age: 28,
-        heightCm: 172,
-        currentWeightKg: 74,
-        targetWeightKg: 70,
-        activityLevel: 'moderate',
-        goalType: 'lose',
-        dietaryPreferences: [],
-        allergies: [],
-      })
-      .onConflictDoNothing();
+      const user = inserted[0];
 
-    await db
-      .insert(nutritionGoals)
-      .values({
-        userId: user.id,
-        dailyCalories: 2000,
-        proteinG: 140,
-        carbsG: 210,
-        fatsG: 65,
-        waterMl: 2500,
-      })
-      .onConflictDoNothing();
+      await tx
+        .insert(userProfiles)
+        .values({
+          userId: user.id,
+          gender: 'male',
+          age: 28,
+          heightCm: 172,
+          currentWeightKg: 74,
+          targetWeightKg: 70,
+          activityLevel: 'moderate',
+          goalType: 'lose',
+          dietaryPreferences: [],
+          allergies: [],
+        })
+        .onConflictDoNothing();
 
-    return { user, isNewUser: true };
+      await tx
+        .insert(nutritionGoals)
+        .values({
+          userId: user.id,
+          dailyCalories: 2000,
+          proteinG: 140,
+          carbsG: 210,
+          fatsG: 65,
+          waterMl: 2500,
+        })
+        .onConflictDoNothing();
+
+      await tx
+        .insert(notificationPreferences)
+        .values({ userId: user.id })
+        .onConflictDoNothing();
+
+      return { user, isNewUser: true };
+    });
+
+    return provisionResult;
   } catch (error) {
+    // Handle concurrent unique email race (23505) safely for verified Google sign-in
+    const e = error as { code?: string; cause?: { code?: string } };
+    const isUnique = e?.code === '23505' || e?.cause?.code === '23505';
+    const cleanEmail = (email || '').trim().toLowerCase();
+    if (isUnique && cleanEmail && emailVerifiedFromProvider) {
+      const existing = await db.select().from(users).where(eq(users.email, cleanEmail)).limit(1);
+      if (existing.length > 0) {
+        const updated = await db
+          .update(users)
+          .set({
+            lastLoginAt: new Date(),
+            emailVerified: true,
+            photoUrl: photoUrl || existing[0].photoUrl,
+            displayName: displayName || existing[0].displayName,
+            authProvider:
+              existing[0].passwordHash && (existing[0].authProvider === 'email' || existing[0].authProvider === 'both')
+                ? 'both'
+                : existing[0].authProvider,
+          })
+          .where(eq(users.id, existing[0].id))
+          .returning();
+        return { user: updated[0] ?? existing[0], isNewUser: false };
+      }
+    }
     console.error('Failed to get or create user:', error);
     throw new Error('Failed to synchronize user account.', { cause: error });
   }

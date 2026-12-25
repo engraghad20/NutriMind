@@ -90,7 +90,7 @@ async function authenticateRequest(req: Request): Promise<{ id: number; displayN
       .from(users)
       .where(eq(users.id, verified.userId))
       .limit(1);
-    if (rows.length === 0) {
+    if (rows.length === 0 || rows[0].uid !== verified.uid) {
       return { error: 'Account no longer exists.', status: 401 };
     }
     if ((rows[0].tokenVersion ?? 1) !== (verified.tokenVersion ?? 1)) {

@@ -1,7 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   EmailAuthProvider,
-  getAdditionalUserInfo,
   onAuthStateChanged,
   reauthenticateWithCredential,
   signInWithPopup,
@@ -64,6 +63,7 @@ export interface ToastItem {
   message: string;
   tone: 'success' | 'error' | 'info' | 'warning';
   sound?: NotificationSoundKind | 'none';
+  durationMs?: number;
 }
 
 export type ToastPayload =
@@ -105,7 +105,7 @@ interface AppContextValue {
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   requestEmailChange: (newEmail: string, currentPassword?: string) => Promise<{ pendingEmail: string; emailDelivery: { status: string; provider: string; errorMessage: string | null } }>;
   cancelEmailChange: () => Promise<void>;
-  logout: () => Promise<void>;
+  logout: (options?: { silent?: boolean }) => Promise<void>;
   isOnline: boolean;
   soundEnabled: boolean;
   setSoundEnabled: (enabled: boolean) => void;
@@ -154,6 +154,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   langRef.current = lang;
   const firebaseReadyRef = useRef(false);
   const localReadyRef = useRef(false);
+  const googleSignInInFlightRef = useRef(false);
 
   const dir: 'rtl' | 'ltr' = lang === 'ar' ? 'rtl' : 'ltr';
   const isAuthenticated = Boolean(firebaseUser || localAuthenticated);
@@ -245,6 +246,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           message: normalized.message,
           tone: normalized.tone,
           sound: normalized.sound,
+          durationMs: normalized.durationMs,
         },
       ]);
 
@@ -357,10 +359,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-    // 1. Check first-party HttpOnly session cookie
-    apiFetch<{ authenticated: boolean; token: string | null; user: DbUser | null }>(
+    // 1. Check first-party HttpOnly session cookie (never attaches Firebase token)
+    apiFetch<{ authenticated: boolean; authEvent?: string; token: string | null; user: DbUser | null }>(
       '/api/auth/session',
-      { method: 'POST' }
+      { method: 'POST', skipAuth: true }
     )
       .then(async (res) => {
         if (!active) return;
@@ -384,8 +386,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setFirebaseUser(user);
       firebaseReadyRef.current = true;
       if (user) {
-        await refreshAccount();
-        refreshNotifications().catch(() => {});
+        // Avoid racing against interactive signInWithGoogle() calling /api/auth/google-session
+        if (!googleSignInInFlightRef.current) {
+          await refreshAccount();
+          refreshNotifications().catch(() => {});
+        }
       } else if (!getLocalAuthToken()) {
         setDbUser(null);
         setProfile(null);
@@ -432,44 +437,83 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signInWithGoogle = useCallback(async () => {
-    const cred = await signInWithPopup(auth, googleAuthProvider);
-    setLocalAuthToken(null);
-    setLocalAuthenticated(false);
-    const info = getAdditionalUserInfo(cred);
-    const isAr = langRef.current === 'ar';
-    await refreshAccount();
+    googleSignInInFlightRef.current = true;
+    try {
+      const cred = await signInWithPopup(auth, googleAuthProvider);
+      setLocalAuthToken(null);
+      setLocalAuthenticated(false);
+      let syncRes: {
+        ok: boolean;
+        authEvent: 'signup_success' | 'login_success';
+        isNewUser: boolean;
+        user: DbUser;
+      };
+      try {
+        const idToken = await cred.user.getIdToken(true);
+        syncRes = await apiFetch<{
+          ok: boolean;
+          authEvent: 'signup_success' | 'login_success';
+          isNewUser: boolean;
+          user: DbUser;
+        }>('/api/auth/google-session', {
+          method: 'POST',
+          skipAuth: true,
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+      } catch (syncErr) {
+        await signOut(auth).catch(() => {});
+        setDbUser(null);
+        setProfile(null);
+        setGoals(null);
+        setUnreadNotifications(0);
+        throw syncErr;
+      }
+      if (syncRes.user) {
+        setDbUser(syncRes.user);
+      }
+      await refreshAccount();
+      refreshNotifications().catch(() => {});
 
-    if (info?.isNewUser) {
-      showToast({
-        title: isAr ? 'يا هلا بك في NutriMind! 🎉' : 'Welcome to NutriMind! 🎉',
-        message: isAr
-          ? 'تم إنشاء حسابك بنجاح. بداية جميلة لرحلتك الصحية!'
-          : 'Your account has been created successfully. A great start to your healthy journey!',
-        tone: 'success',
-        sound: 'success',
-        durationMs: 5200,
-      });
-    } else {
-      showToast({
-        title: isAr ? 'نورتنا من جديد! 💚' : 'Welcome back! 💚',
-        message: isAr
-          ? 'تم تسجيل دخولك بنجاح. يلا نكمل رحلتنا الصحية!'
-          : 'Signed in successfully. Let us continue your healthy journey!',
-        tone: 'success',
-        sound: 'success',
-        durationMs: 4800,
-      });
-      apiFetch('/api/auth/events/welcome-back', { method: 'POST' }).catch(() => {});
+      const isAr = langRef.current === 'ar';
+      if (syncRes.authEvent === 'signup_success') {
+        showToast({
+          title: isAr ? 'أهلًا بك في NutriMind' : 'Welcome to NutriMind',
+          message: isAr
+            ? 'تم إنشاء حسابك بنجاح، أهلًا بك في NutriMind.'
+            : 'Your account has been created successfully. Welcome to NutriMind.',
+          tone: 'success',
+          sound: 'success',
+          durationMs: 5200,
+        });
+      } else if (syncRes.authEvent === 'login_success') {
+        showToast({
+          title: isAr ? 'أهلًا بعودتك!' : 'Welcome back!',
+          message: isAr
+            ? 'أهلًا بعودتك! تم تسجيل دخولك بنجاح.'
+            : 'Welcome back! You have signed in successfully.',
+          tone: 'success',
+          sound: 'success',
+          durationMs: 4800,
+        });
+      }
+    } finally {
+      googleSignInInFlightRef.current = false;
     }
-  }, [refreshAccount, showToast]);
+  }, [refreshAccount, refreshNotifications, showToast]);
 
   const signInWithEmail = useCallback(
     async (email: string, password: string, rememberMe = true) => {
       if (auth.currentUser) {
         await signOut(auth).catch(() => {});
       }
-      const res = await apiFetch<{ token: string; user: DbUser }>('/api/auth/login', {
+      const res = await apiFetch<{
+        authEvent?: string;
+        isNewUser?: boolean;
+        token: string;
+        user: DbUser;
+      }>('/api/auth/login', {
         method: 'POST',
+        skipAuth: true,
         body: JSON.stringify({
           email: email.trim(),
           password,
@@ -483,16 +527,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       await refreshAccount();
       refreshNotifications().catch(() => {});
 
-      const isAr = langRef.current === 'ar';
-      showToast({
-        title: isAr ? 'نورتنا من جديد! 💚' : 'Welcome back! 💚',
-        message: isAr
-          ? 'تم تسجيل دخولك بنجاح. يلا نكمل رحلتنا الصحية!'
-          : 'Signed in successfully. Let us continue your healthy journey!',
-        tone: 'success',
-        sound: 'success',
-        durationMs: 4800,
-      });
+      if (res.authEvent === 'login_success') {
+        const isAr = langRef.current === 'ar';
+        showToast({
+          title: isAr ? 'أهلًا بعودتك!' : 'Welcome back!',
+          message: isAr
+            ? 'أهلًا بعودتك! تم تسجيل دخولك بنجاح.'
+            : 'Welcome back! You have signed in successfully.',
+          tone: 'success',
+          sound: 'success',
+          durationMs: 4800,
+        });
+      }
     },
     [refreshAccount, refreshNotifications, showToast]
   );
@@ -503,8 +549,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         await signOut(auth).catch(() => {});
       }
       const cleanName = displayName.trim();
-      const res = await apiFetch<{ token: string; user: DbUser }>('/api/auth/register', {
+      const res = await apiFetch<{
+        authEvent?: string;
+        isNewUser?: boolean;
+        token: string;
+        user: DbUser;
+      }>('/api/auth/register', {
         method: 'POST',
+        skipAuth: true,
         body: JSON.stringify({
           email: email.trim(),
           password,
@@ -515,19 +567,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setLocalAuthToken(res.token);
       setLocalAuthenticated(true);
       setDbUser(res.user);
-      refreshAccount().catch(() => {});
+      await refreshAccount();
       refreshNotifications().catch(() => {});
 
-      const isAr = langRef.current === 'ar';
-      showToast({
-        title: isAr ? 'يا هلا بك في NutriMind! 🎉' : 'Welcome to NutriMind! 🎉',
-        message: isAr
-          ? 'تم إنشاء حسابك بنجاح. بداية جميلة لرحلتك الصحية!'
-          : 'Your account has been created successfully. A great start to your healthy journey!',
-        tone: 'success',
-        sound: 'success',
-        durationMs: 5200,
-      });
+      if (res.authEvent === 'signup_success') {
+        const isAr = langRef.current === 'ar';
+        showToast({
+          title: isAr ? 'أهلًا بك في NutriMind' : 'Welcome to NutriMind',
+          message: isAr
+            ? 'تم إنشاء حسابك بنجاح، أهلًا بك في NutriMind.'
+            : 'Your account has been created successfully. Welcome to NutriMind.',
+          tone: 'success',
+          sound: 'success',
+          durationMs: 5200,
+        });
+      }
     },
     [refreshAccount, refreshNotifications, showToast]
   );
@@ -535,6 +589,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const sendResetEmail = useCallback(async (email: string) => {
     await apiFetch('/api/auth/password-reset', {
       method: 'POST',
+      skipAuth: true,
       body: JSON.stringify({ email: email.trim(), lang: langRef.current }),
     });
   }, []);
@@ -545,6 +600,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         '/api/auth/password-reset/confirm',
         {
           method: 'POST',
+          skipAuth: true,
           body: JSON.stringify({ token: token.trim(), newPassword }),
         }
       );
@@ -617,18 +673,39 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (res.user) setDbUser(res.user);
   }, []);
 
-  const logout = useCallback(async () => {
-    await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
-    setLocalAuthToken(null);
-    setLocalAuthenticated(false);
-    if (auth.currentUser) {
-      await signOut(auth).catch(() => {});
-    }
-    setDbUser(null);
-    setProfile(null);
-    setGoals(null);
-    setUnreadNotifications(0);
-  }, []);
+  const logout = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const currentLocalToken = getLocalAuthToken();
+      await apiFetch('/api/auth/logout', {
+        method: 'POST',
+        skipAuth: true,
+        headers: currentLocalToken ? { Authorization: `Bearer ${currentLocalToken}` } : undefined,
+      }).catch(() => {});
+      setLocalAuthToken(null);
+      setLocalAuthenticated(false);
+      if (auth.currentUser) {
+        await signOut(auth).catch(() => {});
+      }
+      setDbUser(null);
+      setProfile(null);
+      setGoals(null);
+      setUnreadNotifications(0);
+
+      if (!options?.silent) {
+        const isAr = langRef.current === 'ar';
+        showToast({
+          title: isAr ? 'تم تسجيل الخروج' : 'Signed Out',
+          message: isAr
+            ? 'تم تسجيل خروجك بنجاح. نراك قريبًا!'
+            : 'You have signed out successfully. See you soon!',
+          tone: 'success',
+          sound: 'success',
+          durationMs: 4200,
+        });
+      }
+    },
+    [showToast]
+  );
 
   return (
     <AppContext.Provider

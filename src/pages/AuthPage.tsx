@@ -32,6 +32,9 @@ function mapAuthError(err: unknown, lang: 'ar' | 'en'): string {
   const isAr = lang === 'ar';
 
   if (err instanceof ApiError) {
+    if (err.code === 'CANCELLED') {
+      return '';
+    }
     if (err.code === 'TIMEOUT') {
       return isAr
         ? 'انتهت مهلة الاتصال بالخادم. تحقق من الإنترنت وأعد المحاولة.'
@@ -41,6 +44,11 @@ function mapAuthError(err: unknown, lang: 'ar' | 'en'): string {
       return isAr
         ? 'تعذر الاتصال بالخادم. تحقق من اتصالك بالإنترنت وأعد المحاولة.'
         : 'Unable to reach the server. Check your internet connection and try again.';
+    }
+    if (err.code === 'INVALID_RESPONSE') {
+      return isAr
+        ? 'استجاب الخادم بصيغة غير متوقعة. يرجى المحاولة مرة أخرى بعد قليل.'
+        : 'The server returned an unexpected response. Please try again in a moment.';
     }
     if (err.code === 'EMAIL_ALREADY_EXISTS' || err.status === 409) {
       return isAr
@@ -52,6 +60,16 @@ function mapAuthError(err: unknown, lang: 'ar' | 'en'): string {
         ? 'البريد الإلكتروني أو كلمة المرور غير صحيحة.'
         : 'Incorrect email or password.';
     }
+    if (err.status === 403) {
+      return isAr
+        ? 'تعذر التحقق من أمان الطلب. حدّث الصفحة وأعد المحاولة.'
+        : 'Security check failed for this request. Please refresh the page and try again.';
+    }
+    if (err.status === 404) {
+      return isAr
+        ? 'خدمة المصادقة غير متوفرة مؤقتاً. يرجى المحاولة بعد قليل.'
+        : 'The authentication endpoint is temporarily unavailable. Please try again shortly.';
+    }
     if (err.code === 'RESET_TOKEN_INVALID') {
       return isAr
         ? 'رابط استعادة كلمة المرور غير صالح أو منتهي الصلاحية. اطلب رابطاً جديداً.'
@@ -59,13 +77,18 @@ function mapAuthError(err: unknown, lang: 'ar' | 'en'): string {
     }
     if (err.code === 'INVALID_INPUT' || err.status === 400) {
       return isAr
-        ? 'تأكد من صحة الاسم الكامل (٢–١٠٠ حرف)، البريد الإلكتروني، وكلمة المرور (٦–١٢٨ حرفاً).'
-        : 'Please check your full name (2–100 chars), email address, and password (6–128 characters).';
+        ? 'تأكد من صحة الاسم الكامل (٢–١٠٠ حرف)، البريد الإلكتروني، وكلمة المرور (٦–١٢٨ حرفاً بدون مسافات فقط).'
+        : 'Please check your full name (2–100 chars), email address, and password (6–128 non-whitespace chars).';
     }
     if (err.status === 429) {
       return isAr
         ? 'تم إرسال محاولات كثيرة مؤقتاً. انتظر قليلاً ثم أعد المحاولة.'
         : 'Too many attempts. Please wait a moment before trying again.';
+    }
+    if (err.status === 502 || err.status === 503 || err.status === 504) {
+      return isAr
+        ? 'الخدمة مشغولة أو قيد التحديث مؤقتاً. أعد المحاولة بعد لحظات.'
+        : 'The service is temporarily busy or restarting. Please try again in a moment.';
     }
     if (err.status >= 500) {
       return isAr
@@ -324,6 +347,10 @@ export function AuthPage({ onNavigate }: { onNavigate: (path: string) => void })
     if (mode !== 'reset') {
       if (!password) {
         nextErrors.password = isAr ? 'يرجى إدخال كلمة المرور.' : 'Password is required.';
+      } else if (mode === 'signup' && password.trim().length < 6) {
+        nextErrors.password = isAr
+          ? 'كلمة المرور يجب أن تتكون من ٦ أحرف فعلية على الأقل (ليست مسافات فقط).'
+          : 'Password must contain at least 6 non-whitespace characters.';
       } else if (password.length < 6) {
         nextErrors.password = isAr
           ? 'كلمة المرور يجب أن تكون ٦ أحرف على الأقل.'
@@ -353,7 +380,8 @@ export function AuthPage({ onNavigate }: { onNavigate: (path: string) => void })
     try {
       await signInWithGoogle();
     } catch (err) {
-      setError(mapAuthError(err, lang));
+      const mapped = mapAuthError(err, lang);
+      if (mapped) setError(mapped);
     } finally {
       submittingRef.current = false;
       setLoading(false);
@@ -964,7 +992,19 @@ export function AuthPage({ onNavigate }: { onNavigate: (path: string) => void })
                 {loading && <Loader2 className="w-4 h-4 animate-spin shrink-0" />}
                 <span>
                   {loading
-                    ? t.auth.signingIn
+                    ? mode === 'signup'
+                      ? isAr
+                        ? 'جاري إنشاء الحساب...'
+                        : 'Creating account...'
+                      : mode === 'reset'
+                        ? isAr
+                          ? 'جاري إرسال الرابط...'
+                          : 'Sending link...'
+                        : mode === 'confirm_reset'
+                          ? isAr
+                            ? 'جاري حفظ كلمة المرور...'
+                            : 'Saving password...'
+                          : t.auth.signingIn
                     : mode === 'confirm_reset'
                       ? isAr
                         ? 'حفظ كلمة المرور والدخول'

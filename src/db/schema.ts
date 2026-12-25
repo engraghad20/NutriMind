@@ -40,6 +40,7 @@ export const users = pgTable(
   },
   (table) => [
     uniqueIndex('users_email_unique_idx').on(table.email),
+    uniqueIndex('users_email_lower_unique_idx').on(sql`lower(btrim(${table.email}))`),
     check('users_role_check', sql`${table.role} IN ('user', 'admin')`),
     check(
       'users_admin_verified_check',

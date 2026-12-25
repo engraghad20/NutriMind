@@ -1,3 +1,4 @@
+import net from 'node:net';
 import type { NextFunction, Request, Response } from 'express';
 import { sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
@@ -114,12 +115,66 @@ export function corsMiddleware(req: Request, res: Response, next: NextFunction) 
   next();
 }
 
-export function extractSafeClientIp(headers: Record<string, string | string[] | undefined>, fallbackIp?: string): string {
-  const netlifyIp = String(headers['x-nf-client-connection-ip'] || '').trim();
-  if (netlifyIp && netlifyIp.length <= 64) return netlifyIp;
-  const xff = String(headers['x-forwarded-for'] || '').split(',')[0].trim();
-  if (xff && xff.length <= 64) return xff;
-  return (fallbackIp || 'unknown').slice(0, 64);
+function normalizeValidIp(raw: unknown): string | null {
+  const value = Array.isArray(raw) ? String(raw[0] || '').trim() : String(raw || '').trim();
+  if (!value || value.length > 64) return null;
+  const cleaned = value.startsWith('::ffff:') ? value.slice(7) : value;
+  return net.isIP(cleaned) !== 0 ? cleaned : null;
+}
+
+export function extractSafeClientIp(
+  headers: Record<string, string | string[] | undefined>,
+  fallbackIp?: string,
+  options?: { trustNetlifyHeader?: boolean; trustProxyIp?: boolean; socketIp?: string }
+): string {
+  const isNetlifyRuntime =
+    options?.trustNetlifyHeader ??
+    Boolean(
+      process.env.NETLIFY &&
+        (process.env.NETLIFY_BLOBS_CONTEXT ||
+          process.env.AWS_LAMBDA_FUNCTION_NAME ||
+          process.env.LAMBDA_TASK_ROOT ||
+          process.env.URL ||
+          process.env.DEPLOY_ID)
+    );
+
+  // 1. Only trust Netlify's edge-injected header inside the actual Netlify runtime
+  if (isNetlifyRuntime) {
+    const netlifyIp = normalizeValidIp(headers['x-nf-client-connection-ip']);
+    if (netlifyIp) return netlifyIp;
+  }
+
+  // 2. Trust Express-computed req.ip (from X-Forwarded-For) ONLY when TRUST_PROXY_HOPS is
+  // explicitly opted in (>= 1) for a deployment behind a verified header-stripping reverse proxy.
+  const configuredHops = Number(process.env.TRUST_PROXY_HOPS || 0);
+  const trustProxyIp =
+    options?.trustProxyIp ?? (Number.isInteger(configuredHops) && configuredHops >= 1);
+
+  if (trustProxyIp) {
+    const proxyIp = normalizeValidIp(fallbackIp);
+    if (proxyIp) return proxyIp;
+  }
+
+  // 3. Direct / unverified-proxy connections: strictly use the unspoofable TCP socket address.
+  // Prevents clients from bypassing rate limiting with forged X-Forwarded-For headers.
+  const socketIp = normalizeValidIp(options?.socketIp ?? fallbackIp);
+  if (socketIp) return socketIp;
+
+  // 4. Serverless fallback when no socket exists: use rightmost valid proxy-appended IP
+  if (isNetlifyRuntime) {
+    const rawXff = Array.isArray(headers['x-forwarded-for'])
+      ? headers['x-forwarded-for'].join(',')
+      : String(headers['x-forwarded-for'] || '');
+    if (rawXff) {
+      const parts = rawXff.split(',').map((p) => p.trim()).filter(Boolean);
+      for (let i = parts.length - 1; i >= 0; i -= 1) {
+        const candidate = normalizeValidIp(parts[i]);
+        if (candidate) return candidate;
+      }
+    }
+  }
+
+  return 'unknown';
 }
 
 const localFallbackHits = new Map<string, number[]>();
@@ -198,7 +253,8 @@ export function createRateLimiter(options: {
   return async (req: Request, res: Response, next: NextFunction) => {
     const ip = extractSafeClientIp(
       req.headers as Record<string, string | string[] | undefined>,
-      req.ip || req.socket.remoteAddress
+      req.ip,
+      { socketIp: req.socket?.remoteAddress }
     );
     const key = `${options.keyPrefix}:${ip}`;
     const verdict = await consumeSharedRateLimit({

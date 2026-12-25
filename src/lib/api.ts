@@ -30,28 +30,36 @@ export async function getAuthToken(): Promise<string | null> {
   return user.getIdToken();
 }
 
+export interface ApiFetchOptions extends RequestInit {
+  skipAuth?: boolean;
+}
+
 export async function apiFetch<T>(
   url: string,
-  options: RequestInit = {}
+  options: ApiFetchOptions = {}
 ): Promise<T> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     throw new ApiError('OFFLINE', 0);
   }
 
-  const token = await getAuthToken();
-  const headers = new Headers(options.headers || {});
+  const { skipAuth = false, ...fetchOptions } = options;
+  const headers = new Headers(fetchOptions.headers || {});
   headers.set('X-Requested-With', 'XMLHttpRequest');
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
+
+  if (!skipAuth && !headers.has('Authorization')) {
+    const token = await getAuthToken();
+    if (token) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
   }
-  if (options.body && !headers.has('Content-Type')) {
+  if (fetchOptions.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
   const controller = new AbortController();
   let timedOut = false;
   const timeoutId =
-    !options.signal
+    !fetchOptions.signal
       ? setTimeout(() => {
           timedOut = true;
           controller.abort();
@@ -61,8 +69,8 @@ export async function apiFetch<T>(
   let res: Response;
   try {
     res = await fetch(url, {
-      ...options,
-      signal: options.signal ?? controller.signal,
+      ...fetchOptions,
+      signal: fetchOptions.signal ?? controller.signal,
       credentials: 'same-origin',
       headers,
     });
@@ -82,16 +90,32 @@ export async function apiFetch<T>(
     let message = `Request failed (${res.status})`;
     let code: string | undefined;
     try {
-      const json = (await res.json()) as { error?: string; code?: string };
-      if (json?.error) message = json.error;
-      if (json?.code) code = json.code;
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const json = (await res.json()) as { error?: string; code?: string };
+        if (json?.error) message = json.error;
+        if (json?.code) code = json.code;
+      }
     } catch {
       // ignore non-json error body
     }
     throw new ApiError(message, res.status, code);
   }
 
-  return (await res.json()) as T;
+  if (res.status === 204) {
+    return undefined as T;
+  }
+
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new ApiError('INVALID_RESPONSE', res.status, 'INVALID_RESPONSE');
+  }
+
+  try {
+    return (await res.json()) as T;
+  } catch {
+    throw new ApiError('INVALID_RESPONSE', res.status, 'INVALID_RESPONSE');
+  }
 }
 
 export interface StreamVerifiedMealSuggestion {
