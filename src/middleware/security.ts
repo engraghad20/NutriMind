@@ -30,6 +30,7 @@ export function securityHeadersMiddleware(req: Request, res: Response, next: Nex
   // Never set X-Frame-Options so AI Studio iframe preview works seamlessly
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
   res.setHeader(
     'Permissions-Policy',
     'camera=(self), microphone=(), geolocation=(), payment=(), usb=()'

@@ -1,9 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   EmailAuthProvider,
+  getRedirectResult,
   onAuthStateChanged,
   reauthenticateWithCredential,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updatePassword,
   type User as FirebaseUser,
@@ -118,6 +120,14 @@ const AppContext = createContext<AppContextValue | null>(null);
 
 const LANG_STORAGE_KEY = 'nutrimind_lang';
 const THEME_STORAGE_KEY = 'nutrimind_theme';
+
+function getSafeFirstName(displayName?: string | null): string {
+  const raw = String(displayName || '').trim();
+  if (!raw || raw.includes('@') || /^https?:\/\//i.test(raw)) return '';
+  const first = raw.split(/\s+/)[0] || '';
+  if (first.length < 2 || first.length > 32) return '';
+  return first.replace(/[<>&"'`]/g, '');
+}
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [lang, setLangState] = useState<Lang>(() => {
@@ -268,6 +278,48 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
+  const showWelcomeToast = useCallback(
+    (displayName?: string | null) => {
+      const isAr = langRef.current === 'ar';
+      const firstName = getSafeFirstName(displayName);
+      showToast({
+        title: isAr ? 'يا هلا والله! نوّرت NutriMind' : firstName ? `Welcome to NutriMind, ${firstName}!` : 'Welcome to NutriMind!',
+        message: isAr
+          ? firstName
+            ? `يا هلا والله ${firstName}! تم إنشاء حسابك بنجاح، سعيدين بانضمامك معنا وبداية رحلتك الصحية.`
+            : 'يا هلا والله! تم إنشاء حسابك بنجاح، سعيدين بانضمامك معنا وبداية رحلتك الصحية.'
+          : firstName
+            ? `Hey ${firstName}! Your account is ready — excited to start your healthy journey together.`
+            : 'Your account is ready — excited to start your healthy journey together.',
+        tone: 'success',
+        sound: 'success',
+        durationMs: 5600,
+      });
+    },
+    [showToast]
+  );
+
+  const showReturningToast = useCallback(
+    (displayName?: string | null) => {
+      const isAr = langRef.current === 'ar';
+      const firstName = getSafeFirstName(displayName);
+      showToast({
+        title: isAr ? 'نورتنا من جديد، يا هلا بك!' : firstName ? `Welcome back, ${firstName}!` : 'Welcome back!',
+        message: isAr
+          ? firstName
+            ? `نورتنا من جديد يا هلا بك ${firstName}! تم تسجيل دخولك بنجاح، يلا نكمل يومك الصحي.`
+            : 'نورتنا من جديد، يا هلا بك! تم تسجيل دخولك بنجاح، يلا نكمل يومك الصحي.'
+          : firstName
+            ? `So good to see you again, ${firstName}! Ready to keep your healthy day going?`
+            : 'So good to see you again! Ready to keep your healthy day going?',
+        tone: 'success',
+        sound: 'success',
+        durationMs: 5000,
+      });
+    },
+    [showToast]
+  );
+
   const refreshNotifications = useCallback(async () => {
     if (!auth.currentUser && !getLocalAuthToken()) {
       setUnreadNotifications(0);
@@ -380,7 +432,53 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         markReadyIfBothSettled();
       });
 
-    // 2. Listen to Firebase Google Sign-In auth state
+    // 2. Complete Google Sign-In redirect fallback if popup was blocked on mobile/restricted browsers
+    getRedirectResult(auth)
+      .then(async (cred) => {
+        if (!active || !cred?.user) return;
+        googleSignInInFlightRef.current = true;
+        try {
+          setLocalAuthToken(null);
+          setLocalAuthenticated(false);
+          const idToken = await cred.user.getIdToken();
+          const syncRes = await apiFetch<{
+            ok: boolean;
+            authEvent: 'signup_success' | 'login_success';
+            isNewUser: boolean;
+            user: DbUser;
+            profile?: UserProfile | null;
+            goals?: NutritionGoals | null;
+          }>('/api/auth/google-session', {
+            method: 'POST',
+            skipAuth: true,
+            headers: { Authorization: `Bearer ${idToken}` },
+          });
+          if (!active) return;
+          setFirebaseUser(cred.user);
+          if (syncRes.user) {
+            setDbUser(syncRes.user);
+            if (syncRes.user.preferredLang === 'ar' || syncRes.user.preferredLang === 'en') {
+              setLangState(syncRes.user.preferredLang);
+            }
+          }
+          if (syncRes.profile !== undefined) setProfile(syncRes.profile);
+          if (syncRes.goals !== undefined) setGoals(syncRes.goals);
+          refreshNotifications().catch(() => {});
+          if (syncRes.authEvent === 'signup_success') {
+            showWelcomeToast(syncRes.user?.displayName || cred.user.displayName);
+          } else if (syncRes.authEvent === 'login_success') {
+            showReturningToast(syncRes.user?.displayName || cred.user.displayName);
+          }
+        } catch (syncErr) {
+          console.error('Google redirect sync failed:', syncErr);
+          await signOut(auth).catch(() => {});
+        } finally {
+          googleSignInInFlightRef.current = false;
+        }
+      })
+      .catch(() => {});
+
+    // 3. Listen to Firebase Google Sign-In auth state
     const unsub = onAuthStateChanged(auth, async (user) => {
       if (!active) return;
       setFirebaseUser(user);
@@ -413,7 +511,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       window.clearTimeout(firebaseFallbackTimer);
       unsub();
     };
-  }, [refreshAccount, refreshNotifications]);
+  }, [refreshAccount, refreshNotifications, showWelcomeToast, showReturningToast]);
 
   // Background smart reminder evaluation every 90 seconds while signed in
   useEffect(() => {
@@ -439,7 +537,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const signInWithGoogle = useCallback(async () => {
     googleSignInInFlightRef.current = true;
     try {
-      const cred = await signInWithPopup(auth, googleAuthProvider);
+      let cred;
+      try {
+        cred = await signInWithPopup(auth, googleAuthProvider);
+      } catch (popupErr: unknown) {
+        const code =
+          typeof popupErr === 'object' && popupErr !== null && 'code' in popupErr
+            ? String((popupErr as { code?: string }).code)
+            : '';
+        if (code.includes('popup-blocked')) {
+          await signInWithRedirect(auth, googleAuthProvider);
+          return;
+        }
+        throw popupErr;
+      }
+
       setLocalAuthToken(null);
       setLocalAuthenticated(false);
       let syncRes: {
@@ -447,14 +559,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         authEvent: 'signup_success' | 'login_success';
         isNewUser: boolean;
         user: DbUser;
+        profile?: UserProfile | null;
+        goals?: NutritionGoals | null;
       };
       try {
-        const idToken = await cred.user.getIdToken(true);
+        const idToken = await cred.user.getIdToken();
         syncRes = await apiFetch<{
           ok: boolean;
           authEvent: 'signup_success' | 'login_success';
           isNewUser: boolean;
           user: DbUser;
+          profile?: UserProfile | null;
+          goals?: NutritionGoals | null;
         }>('/api/auth/google-session', {
           method: 'POST',
           skipAuth: true,
@@ -468,38 +584,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setUnreadNotifications(0);
         throw syncErr;
       }
+
+      setFirebaseUser(cred.user);
       if (syncRes.user) {
         setDbUser(syncRes.user);
+        if (syncRes.user.preferredLang === 'ar' || syncRes.user.preferredLang === 'en') {
+          setLangState(syncRes.user.preferredLang);
+        }
       }
-      await refreshAccount();
+      if (syncRes.profile !== undefined) setProfile(syncRes.profile);
+      if (syncRes.goals !== undefined) setGoals(syncRes.goals);
+      if (syncRes.profile === undefined || syncRes.goals === undefined) {
+        await refreshAccount();
+      }
       refreshNotifications().catch(() => {});
 
-      const isAr = langRef.current === 'ar';
       if (syncRes.authEvent === 'signup_success') {
-        showToast({
-          title: isAr ? 'أهلًا بك في NutriMind' : 'Welcome to NutriMind',
-          message: isAr
-            ? 'تم إنشاء حسابك بنجاح، أهلًا بك في NutriMind.'
-            : 'Your account has been created successfully. Welcome to NutriMind.',
-          tone: 'success',
-          sound: 'success',
-          durationMs: 5200,
-        });
+        showWelcomeToast(syncRes.user?.displayName || cred.user.displayName);
       } else if (syncRes.authEvent === 'login_success') {
-        showToast({
-          title: isAr ? 'أهلًا بعودتك!' : 'Welcome back!',
-          message: isAr
-            ? 'أهلًا بعودتك! تم تسجيل دخولك بنجاح.'
-            : 'Welcome back! You have signed in successfully.',
-          tone: 'success',
-          sound: 'success',
-          durationMs: 4800,
-        });
+        showReturningToast(syncRes.user?.displayName || cred.user.displayName);
       }
     } finally {
       googleSignInInFlightRef.current = false;
     }
-  }, [refreshAccount, refreshNotifications, showToast]);
+  }, [refreshAccount, refreshNotifications, showWelcomeToast, showReturningToast]);
 
   const signInWithEmail = useCallback(
     async (email: string, password: string, rememberMe = true) => {
@@ -511,6 +619,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         isNewUser?: boolean;
         token: string;
         user: DbUser;
+        profile?: UserProfile | null;
+        goals?: NutritionGoals | null;
       }>('/api/auth/login', {
         method: 'POST',
         skipAuth: true,
@@ -524,23 +634,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setLocalAuthToken(res.token);
       setLocalAuthenticated(true);
       setDbUser(res.user);
-      await refreshAccount();
+      if (res.profile !== undefined) setProfile(res.profile);
+      if (res.goals !== undefined) setGoals(res.goals);
+      if (res.profile === undefined || res.goals === undefined) {
+        await refreshAccount();
+      }
       refreshNotifications().catch(() => {});
 
       if (res.authEvent === 'login_success') {
-        const isAr = langRef.current === 'ar';
-        showToast({
-          title: isAr ? 'أهلًا بعودتك!' : 'Welcome back!',
-          message: isAr
-            ? 'أهلًا بعودتك! تم تسجيل دخولك بنجاح.'
-            : 'Welcome back! You have signed in successfully.',
-          tone: 'success',
-          sound: 'success',
-          durationMs: 4800,
-        });
+        showReturningToast(res.user?.displayName);
       }
     },
-    [refreshAccount, refreshNotifications, showToast]
+    [refreshAccount, refreshNotifications, showReturningToast]
   );
 
   const signUpWithEmail = useCallback(
@@ -554,6 +659,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         isNewUser?: boolean;
         token: string;
         user: DbUser;
+        profile?: UserProfile | null;
+        goals?: NutritionGoals | null;
       }>('/api/auth/register', {
         method: 'POST',
         skipAuth: true,
@@ -567,23 +674,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setLocalAuthToken(res.token);
       setLocalAuthenticated(true);
       setDbUser(res.user);
-      await refreshAccount();
+      if (res.profile !== undefined) setProfile(res.profile);
+      if (res.goals !== undefined) setGoals(res.goals);
+      if (res.profile === undefined || res.goals === undefined) {
+        await refreshAccount();
+      }
       refreshNotifications().catch(() => {});
 
       if (res.authEvent === 'signup_success') {
-        const isAr = langRef.current === 'ar';
-        showToast({
-          title: isAr ? 'أهلًا بك في NutriMind' : 'Welcome to NutriMind',
-          message: isAr
-            ? 'تم إنشاء حسابك بنجاح، أهلًا بك في NutriMind.'
-            : 'Your account has been created successfully. Welcome to NutriMind.',
-          tone: 'success',
-          sound: 'success',
-          durationMs: 5200,
-        });
+        showWelcomeToast(res.user?.displayName || cleanName);
       }
     },
-    [refreshAccount, refreshNotifications, showToast]
+    [refreshAccount, refreshNotifications, showWelcomeToast]
   );
 
   const sendResetEmail = useCallback(async (email: string) => {

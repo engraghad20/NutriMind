@@ -142,7 +142,10 @@ export function AssistantPage() {
   }, [dbUser?.id]);
 
   useEffect(() => {
-    threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    threadEndRef.current?.scrollIntoView({
+      behavior: streaming ? 'auto' : 'smooth',
+      block: 'end',
+    });
   }, [messages, streaming]);
 
   const loadLiveContext = useCallback(async () => {
@@ -195,6 +198,17 @@ export function AssistantPage() {
       setStreaming(true);
 
       let accumulated = '';
+      let rafId: number | null = null;
+      const flushStreamText = () => {
+        rafId = null;
+        if (abortController.signal.aborted) return;
+        const { cleanText, suggestions } = parseMealSuggestions(accumulated);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === botId ? { ...m, text: cleanText, suggestions, error: false } : m
+          )
+        );
+      };
       try {
         await streamAssistantChat({
           message: clean,
@@ -205,20 +219,23 @@ export function AssistantPage() {
           onChunk: (chunk) => {
             if (abortController.signal.aborted) return;
             accumulated += chunk;
-            const { cleanText, suggestions } = parseMealSuggestions(accumulated);
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === botId ? { ...m, text: cleanText, suggestions, error: false } : m
-              )
-            );
+            if (rafId === null) {
+              rafId = window.requestAnimationFrame(flushStreamText);
+            }
           },
           onVerifiedSuggestions: (verified) => {
+            if (rafId !== null) {
+              window.cancelAnimationFrame(rafId);
+              rafId = null;
+            }
             if (abortController.signal.aborted) return;
+            const { cleanText } = parseMealSuggestions(accumulated);
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === botId
                   ? {
                       ...m,
+                      text: cleanText || m.text,
                       suggestions: verified as SuggestedMeal[],
                     }
                   : m
@@ -226,7 +243,15 @@ export function AssistantPage() {
             );
           },
         });
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          flushStreamText();
+        }
       } catch (err: unknown) {
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
         if (err instanceof ApiError && err.code === 'CANCELLED') {
           setMessages((prev) =>
             prev.map((m) => {

@@ -109,15 +109,8 @@ function mapAuthError(err: unknown, lang: 'ar' | 'en'): string {
     console.warn('[Auth] Provider error:', code, typeof window !== 'undefined' ? window.location.hostname : '');
   }
 
-  if (code.includes('popup-closed-by-user')) {
-    return isAr
-      ? 'تم إغلاق نافذة تسجيل الدخول قبل إتمام العملية.'
-      : 'Sign-in popup was closed before completing.';
-  }
-  if (code.includes('cancelled-popup-request')) {
-    return isAr
-      ? 'تم إلغاء طلب تسجيل الدخول السابق. يرجى المحاولة مرة أخرى.'
-      : 'The previous sign-in request was cancelled. Please try again.';
+  if (code.includes('popup-closed-by-user') || code.includes('cancelled-popup-request')) {
+    return '';
   }
   if (code.includes('popup-blocked')) {
     return isAr
@@ -487,6 +480,7 @@ export function AuthPage({ onNavigate }: { onNavigate: (path: string) => void })
                 src={visualScene.image}
                 width={1280}
                 height={714}
+                decoding="async"
                 alt={isAr ? visualScene.titleAr : visualScene.titleEn}
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-cover select-none"

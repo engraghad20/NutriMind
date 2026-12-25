@@ -612,7 +612,7 @@ export async function streamNutritionAssistant(params: {
   let rawText = '';
   let lastTransientErr: unknown = null;
   if (Date.now() >= hydrogenCooldownUntil && !params.signal?.aborted) {
-    const timed = createTimedSignal(params.signal, 10_000);
+    const timed = createTimedSignal(params.signal, 4_500);
     try {
       const stream = await ai.interactions.create(
         {
@@ -650,7 +650,7 @@ export async function streamNutritionAssistant(params: {
       }
       lastTransientErr = err;
       if (isRateLimitError(err) || isOverloadOrTimeoutError(err)) {
-        hydrogenCooldownUntil = Date.now() + 5 * 60_000;
+        hydrogenCooldownUntil = Date.now() + 15 * 60_000;
       }
     } finally {
       timed.cleanup();
@@ -660,27 +660,41 @@ export async function streamNutritionAssistant(params: {
   if (rawText.trim().length === 0 && !params.signal?.aborted) {
     usedModel = 'gemini-3.5-flash-lite';
     const fallbackStartedAt = Date.now();
-    const timed = createTimedSignal(params.signal, 22_000);
+    const timed = createTimedSignal(params.signal, 20_000);
     try {
-      const fallback = await ai.interactions.create(
+      const stream = await ai.interactions.create(
         {
           model: 'gemini-3.5-flash-lite',
           store: false,
+          stream: true,
           system_instruction: systemInstruction,
           input: steps,
         },
         { signal: timed.signal }
       );
-      const fallbackText = (fallback.output_text ?? '').trim();
-      if (fallbackText) {
-        rawText = fallbackText;
-        params.onChunk(fallbackText);
+      for await (const event of stream) {
+        if (params.signal?.aborted) break;
+        if (event.event_type === 'error') {
+          if (rawText.length === 0) {
+            throw new Error(event.error?.message || 'Upstream fallback stream error');
+          }
+          break;
+        }
+        if (event.event_type === 'step.delta' && event.delta.type === 'text') {
+          const piece = event.delta.text ?? '';
+          if (piece) {
+            rawText += piece;
+            params.onChunk(piece);
+          }
+        }
       }
       console.info(
         `[ai] assistant model=${usedModel} fallbackMs=${Date.now() - fallbackStartedAt} totalMs=${Date.now() - startedAt} chars=${rawText.length}`
       );
     } catch (fallbackErr) {
-      throw lastTransientErr ?? fallbackErr;
+      if (rawText.trim().length === 0) {
+        throw lastTransientErr ?? fallbackErr;
+      }
     } finally {
       timed.cleanup();
     }

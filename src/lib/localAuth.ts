@@ -11,7 +11,10 @@ function getAuthSecret(): string {
   const configured = process.env.AUTH_SECRET?.trim();
   const isServerlessProd = Boolean(
     process.env.NODE_ENV === 'production' &&
-      (process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT)
+      (process.env.VERCEL ||
+        process.env.NETLIFY ||
+        process.env.AWS_LAMBDA_FUNCTION_NAME ||
+        process.env.LAMBDA_TASK_ROOT)
   );
 
   if (configured && configured.length >= 32) {

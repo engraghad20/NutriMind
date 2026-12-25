@@ -83,7 +83,7 @@ export function FoodImage({
         height={height ?? (eager ? 720 : 390)}
         referrerPolicy="no-referrer"
         loading={eager ? 'eager' : 'lazy'}
-        decoding={eager ? 'sync' : 'async'}
+        decoding="async"
         fetchPriority={fetchPriority ?? (eager ? 'high' : 'auto')}
         onLoad={() => setLoaded(true)}
         onError={() => setFailed(true)}

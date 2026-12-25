@@ -116,6 +116,14 @@ function escapeHtml(input: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function getSafeFirstName(displayName?: string | null): string {
+  const raw = String(displayName || '').trim();
+  if (!raw || raw.includes('@') || /^https?:\/\//i.test(raw)) return '';
+  const first = raw.split(/\s+/)[0] || '';
+  if (first.length < 2 || first.length > 32) return '';
+  return first.replace(/[<>&"'`]/g, '');
+}
+
 export function createAuthRouter() {
   const router = Router();
 
@@ -234,16 +242,21 @@ export function createAuthRouter() {
       const verifyUrl = `${appOrigin}/api/auth/verify-email?token=${encodeURIComponent(verifyToken.raw)}`;
 
       // Always persist a warm welcome in-app notification before responding (safe on serverless)
+      const firstName = getSafeFirstName(createdUser.displayName);
       await db
         .insert(notifications)
         .values({
           userId: createdUser.id,
           type: 'system',
           dedupeKey: `welcome:user:${createdUser.id}`,
-          titleAr: 'أهلًا بك في NutriMind',
-          titleEn: 'Welcome to NutriMind',
-          bodyAr: 'تم إنشاء حسابك بنجاح، أهلًا بك في NutriMind.',
-          bodyEn: 'Your account has been created successfully. Welcome to NutriMind.',
+          titleAr: 'يا هلا والله! نوّرت NutriMind',
+          titleEn: firstName ? `Welcome to NutriMind, ${firstName}!` : 'Welcome to NutriMind!',
+          bodyAr: firstName
+            ? `يا هلا والله ${firstName}! تم إنشاء حسابك بنجاح، سعيدين بانضمامك معنا وبداية رحلتك الصحية.`
+            : 'يا هلا والله! تم إنشاء حسابك بنجاح، سعيدين بانضمامك معنا وبداية رحلتك الصحية.',
+          bodyEn: firstName
+            ? `Hey ${firstName}! Your account is ready — excited to have you with us on your healthy journey.`
+            : 'Your account is ready — excited to have you with us on your healthy journey.',
           actionRoute: '/onboarding',
           scheduledFor: new Date().toISOString().slice(11, 16),
           channel: 'in_app',
@@ -287,11 +300,18 @@ export function createAuthRouter() {
         }
       }
 
+      const [profileRows, goalRows] = await Promise.all([
+        db.select().from(userProfiles).where(eq(userProfiles.userId, createdUser.id)).limit(1),
+        db.select().from(nutritionGoals).where(eq(nutritionGoals.userId, createdUser.id)).limit(1),
+      ]);
+
       res.status(201).json({
         authEvent: 'signup_success',
         isNewUser: true,
         token: sessionToken,
         user: sanitizePublicUser(createdUser),
+        profile: profileRows[0] ?? null,
+        goals: goalRows[0] ?? null,
         emailProvider: getConfiguredEmailProvider(),
         emailDelivery: {
           welcomeStatus,
@@ -404,22 +424,31 @@ export function createAuthRouter() {
       const ua = String(req.headers['user-agent'] || 'Web Browser').slice(0, 100);
 
       const todayBucket = new Date().toISOString().slice(0, 10);
-      await db
-        .insert(notifications)
-        .values({
-          userId: updatedUser.id,
-          type: 'system',
-          dedupeKey: `login_welcome:${updatedUser.id}:${todayBucket}`,
-          titleAr: 'أهلًا بعودتك!',
-          titleEn: 'Welcome back!',
-          bodyAr: 'أهلًا بعودتك! تم تسجيل دخولك بنجاح.',
-          bodyEn: 'Welcome back! You have signed in successfully.',
-          actionRoute: '/dashboard',
-          scheduledFor: new Date().toISOString().slice(11, 16),
-          channel: 'in_app',
-        })
-        .onConflictDoNothing()
-        .catch(() => undefined);
+      const firstName = getSafeFirstName(updatedUser.displayName);
+      const [profileRows, goalRows] = await Promise.all([
+        db.select().from(userProfiles).where(eq(userProfiles.userId, updatedUser.id)).limit(1),
+        db.select().from(nutritionGoals).where(eq(nutritionGoals.userId, updatedUser.id)).limit(1),
+        db
+          .insert(notifications)
+          .values({
+            userId: updatedUser.id,
+            type: 'system',
+            dedupeKey: `login_welcome:${updatedUser.id}:${todayBucket}`,
+            titleAr: 'نورتنا من جديد، يا هلا بك!',
+            titleEn: firstName ? `Welcome back, ${firstName}!` : 'Welcome back!',
+            bodyAr: firstName
+              ? `نورتنا من جديد يا هلا بك ${firstName}! تم تسجيل دخولك بنجاح، يلا نكمل يومك الصحي.`
+              : 'نورتنا من جديد، يا هلا بك! تم تسجيل دخولك بنجاح، يلا نكمل يومك الصحي.',
+            bodyEn: firstName
+              ? `So good to see you again, ${firstName}! Ready to continue your healthy day?`
+              : 'So good to see you again! Ready to continue your healthy day?',
+            actionRoute: '/dashboard',
+            scheduledFor: new Date().toISOString().slice(11, 16),
+            channel: 'in_app',
+          })
+          .onConflictDoNothing()
+          .catch(() => undefined),
+      ]);
 
       if (isOptionalEmailEnabled()) {
         try {
@@ -443,6 +472,8 @@ export function createAuthRouter() {
         isNewUser: false,
         token: sessionToken,
         user: sanitizePublicUser(updatedUser),
+        profile: profileRows[0] ?? null,
+        goals: goalRows[0] ?? null,
       });
     } catch (err) {
       console.error('POST /api/auth/login failed:', err);
@@ -471,41 +502,49 @@ export function createAuthRouter() {
     const u = req.dbUser;
 
     try {
-      if (!isNewUser) {
-        const todayBucket = new Date().toISOString().slice(0, 10);
-        await db
-          .insert(notifications)
-          .values({
-            userId: u.id,
-            type: 'system',
-            dedupeKey: `login_welcome:${u.id}:${todayBucket}`,
-            titleAr: 'أهلًا بعودتك!',
-            titleEn: 'Welcome back!',
-            bodyAr: 'أهلًا بعودتك! تم تسجيل دخولك بنجاح.',
-            bodyEn: 'Welcome back! You have signed in successfully.',
-            actionRoute: '/dashboard',
-            scheduledFor: new Date().toISOString().slice(11, 16),
-            channel: 'in_app',
-          })
-          .onConflictDoNothing()
-          .catch(() => undefined);
-
-        if (isOptionalEmailEnabled()) {
-          try {
-            const ctx = await buildEmailStatsForUserId(u.id);
-            if (ctx) {
-              ctx.appUrl = resolvePublicEmailAppUrl(resolveRequestOrigin(req));
-              const ua = String(req.headers['user-agent'] || 'Web Browser').slice(0, 100);
-              await dispatchReturningLoginEmails({
+      const firstName = getSafeFirstName(u.displayName);
+      const [profileRows, goalRows] = await Promise.all([
+        db.select().from(userProfiles).where(eq(userProfiles.userId, u.id)).limit(1),
+        db.select().from(nutritionGoals).where(eq(nutritionGoals.userId, u.id)).limit(1),
+        !isNewUser
+          ? db
+              .insert(notifications)
+              .values({
                 userId: u.id,
-                accountCreatedAt: u.createdAt,
-                context: ctx,
-                userAgent: ua,
-              });
-            }
-          } catch (emailErr) {
-            console.error('Google returning login email dispatch error:', emailErr);
+                type: 'system',
+                dedupeKey: `login_welcome:${u.id}:${new Date().toISOString().slice(0, 10)}`,
+                titleAr: 'نورتنا من جديد، يا هلا بك!',
+                titleEn: firstName ? `Welcome back, ${firstName}!` : 'Welcome back!',
+                bodyAr: firstName
+                  ? `نورتنا من جديد يا هلا بك ${firstName}! تم تسجيل دخولك بنجاح، يلا نكمل يومك الصحي.`
+                  : 'نورتنا من جديد، يا هلا بك! تم تسجيل دخولك بنجاح، يلا نكمل يومك الصحي.',
+                bodyEn: firstName
+                  ? `So good to see you again, ${firstName}! Ready to continue your healthy day?`
+                  : 'So good to see you again! Ready to continue your healthy day?',
+                actionRoute: '/dashboard',
+                scheduledFor: new Date().toISOString().slice(11, 16),
+                channel: 'in_app',
+              })
+              .onConflictDoNothing()
+              .catch(() => undefined)
+          : Promise.resolve(undefined),
+      ]);
+
+      if (!isNewUser && isOptionalEmailEnabled()) {
+        try {
+          const ctx = await buildEmailStatsForUserId(u.id);
+          if (ctx) {
+            ctx.appUrl = resolvePublicEmailAppUrl(resolveRequestOrigin(req));
+            const ua = String(req.headers['user-agent'] || 'Web Browser').slice(0, 100);
+            await dispatchReturningLoginEmails({
+              userId: u.id,
+              accountCreatedAt: u.createdAt,
+              context: ctx,
+              userAgent: ua,
+            });
           }
+        } catch (emailErr) {
+          console.error('Google returning login email dispatch error:', emailErr);
         }
       }
 
@@ -514,6 +553,8 @@ export function createAuthRouter() {
         authEvent: isNewUser ? 'signup_success' : 'login_success',
         isNewUser,
         user: u,
+        profile: profileRows[0] ?? null,
+        goals: goalRows[0] ?? null,
       });
     } catch (err) {
       console.error('POST /api/auth/google-session failed:', err);

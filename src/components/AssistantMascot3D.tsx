@@ -12,9 +12,8 @@ export function AssistantMascot3D({
 
   return (
     <motion.div
-      animate={prefersReducedMotion ? undefined : { y: [0, -6, 0] }}
-      transition={{ duration: 4.5, repeat: Infinity, ease: 'easeInOut' }}
       whileHover={prefersReducedMotion ? undefined : { scale: 1.03, rotate: 1.2 }}
+      transition={{ duration: 0.2, ease: 'easeOut' }}
       className={`relative overflow-hidden ${
         rounded === 'card'
           ? 'rounded-3xl ring-1 ring-[#234E36]/12 dark:ring-white/15 shadow-[0_18px_40px_-14px_rgba(35,78,54,0.28)]'
@@ -23,6 +22,10 @@ export function AssistantMascot3D({
     >
       <img
         src={FOOD_IMAGE_MAP.assistant_robot_3d}
+        width={112}
+        height={112}
+        decoding="async"
+        loading="lazy"
         alt="NutriMind 3D AI Nutrition Assistant"
         referrerPolicy="no-referrer"
         className="w-full h-full object-cover scale-105"

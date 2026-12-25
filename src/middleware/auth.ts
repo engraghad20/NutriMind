@@ -130,16 +130,25 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
     req.dbUser = sanitizePublicUser(dbUser);
     req.isNewDbUser = isNewUser;
     if (isNewUser) {
+      const rawName = String(dbUser.displayName || '').trim();
+      const firstName =
+        rawName && !rawName.includes('@') && !/^https?:\/\//i.test(rawName)
+          ? (rawName.split(/\s+/)[0] || '').replace(/[<>&"'`]/g, '').slice(0, 32)
+          : '';
       await db
         .insert(notifications)
         .values({
           userId: dbUser.id,
           type: 'system',
           dedupeKey: `welcome:user:${dbUser.id}`,
-          titleAr: 'أهلًا بك في NutriMind',
-          titleEn: 'Welcome to NutriMind',
-          bodyAr: 'تم إنشاء حسابك بنجاح، أهلًا بك في NutriMind.',
-          bodyEn: 'Your account has been created successfully. Welcome to NutriMind.',
+          titleAr: 'يا هلا والله! نوّرت NutriMind',
+          titleEn: firstName ? `Welcome to NutriMind, ${firstName}!` : 'Welcome to NutriMind!',
+          bodyAr: firstName
+            ? `يا هلا والله ${firstName}! تم إنشاء حسابك بنجاح، سعيدين بانضمامك معنا وبداية رحلتك الصحية.`
+            : 'يا هلا والله! تم إنشاء حسابك بنجاح، سعيدين بانضمامك معنا وبداية رحلتك الصحية.',
+          bodyEn: firstName
+            ? `Hey ${firstName}! Your account is ready — excited to have you with us on your healthy journey.`
+            : 'Your account is ready — excited to have you with us on your healthy journey.',
           actionRoute: '/onboarding',
           scheduledFor: new Date().toISOString().slice(11, 16),
           channel: 'in_app',
